@@ -42,7 +42,11 @@ export const config = {
   google: {
     clientId: process.env.GOOGLE_CLIENT_ID || '',
     clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
-    redirectUri: process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/auth/google/callback',
+    redirectUri:
+      process.env.GOOGLE_REDIRECT_URI ||
+      (process.env.RENDER_EXTERNAL_URL
+        ? `${process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '')}/api/auth/google/callback`
+        : 'http://localhost:5000/api/auth/google/callback'),
   },
   email: {
     smtpHost: process.env.SMTP_HOST || 'smtp.gmail.com',
@@ -66,7 +70,10 @@ export const config = {
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     timeoutMs: parseInt(process.env.PLAYWRIGHT_TIMEOUT_MS || '30000', 10),
   },
-  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:3000',
+  corsOrigin:
+    process.env.CORS_ORIGIN ||
+    process.env.RENDER_EXTERNAL_URL ||
+    'http://localhost:3000',
   storage: {
     uploadDir: process.env.UPLOAD_DIR || './uploads',
   },

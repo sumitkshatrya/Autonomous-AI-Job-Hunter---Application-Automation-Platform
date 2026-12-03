@@ -6,12 +6,25 @@ const IV_LENGTH = 16;
 const AUTH_TAG_LENGTH = 16;
 
 /**
+ * Derives a valid 32-byte AES-256 key.
+ * Uses raw hex directly for 64+ hex char keys (backward-compatible),
+ * or SHA-256 hashes arbitrary secret strings (e.g. Render generateValue).
+ */
+function getAesKey(): Buffer {
+  const raw = config.encryptionKey || '';
+  if (/^[0-9a-fA-F]{64,}$/.test(raw)) {
+    return Buffer.from(raw.slice(0, 64), 'hex');
+  }
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
+/**
  * Encrypt a plaintext string using AES-256-GCM
  */
 export function encrypt(text: string): string {
   if (!text) return '';
   const iv = crypto.randomBytes(IV_LENGTH);
-  const key = Buffer.from(config.encryptionKey.slice(0, 64), 'hex');
+  const key = getAesKey();
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
 
   const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
@@ -35,7 +48,7 @@ export function decrypt(encryptedText: string): string {
   const iv = Buffer.from(ivHex, 'hex');
   const authTag = Buffer.from(authTagHex, 'hex');
   const encrypted = Buffer.from(encryptedHex, 'hex');
-  const key = Buffer.from(config.encryptionKey.slice(0, 64), 'hex');
+  const key = getAesKey();
 
   const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
   decipher.setAuthTag(authTag);

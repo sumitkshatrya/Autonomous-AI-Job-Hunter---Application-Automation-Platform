@@ -24,38 +24,43 @@ API Server: `http://localhost:5000`
 
 ---
 
-## 2. Docker Compose Deployment (Recommended)
+## 2. Deploy on Render (Blueprint / One-Click GitHub Deploy — Recommended)
 
-Deploy the entire microservice stack (MongoDB, API, Workers, Nginx Client):
+This repository includes [render.yaml](render.yaml) configured to deploy the full-stack monolithic platform (React SPA + Express REST API + 24/7 Autopilot Loop + Persistent MongoDB Task Queue) on Render.
 
-```bash
-# Build and start all services in detached mode
-docker compose up -d --build
+### Step 1: Connect Repository in Render
+1. Open the Render Dashboard (`https://dashboard.render.com`).
+2. Click **New +** → **Blueprint** (or **Web Service**).
+3. Connect `https://github.com/sumitkshatrya/Autonomous-AI-Job-Hunter---Application-Automation-Platform` (`main` branch).
+4. Render automatically detects `render.yaml`:
+   - **Runtime**: Node 22
+   - **Build Command**: `npm install --include=dev && npm run build`
+   - **Start Command**: `npm start`
+   - **Health Check Path**: `/health`
 
-# Inspect running containers
-docker compose ps
+### Step 2: Set Required Secrets in Render Dashboard
+Render auto-generates `JWT_SECRET` and `ENCRYPTION_KEY`. Provide your external service credentials during Blueprint setup:
+- **Required**:
+  - `MONGODB_URI`: MongoDB Atlas connection string (`mongodb+srv://...`) — ensure Atlas Network Access allows Render (`0.0.0.0/0` or Render outbound IPs).
+  - `GEMINI_API_KEY`: Google Gemini API key (or set `AI_PROVIDER=openai` and `OPENAI_API_KEY`).
+- **Recommended / Optional**:
+  - `CORS_ORIGIN`: Your Render URL (`https://<your-service>.onrender.com`) — Render's `RENDER_EXTERNAL_URL` is automatically allowed at runtime.
+  - `REDIS_URL`: Optional managed Redis URL for BullMQ (if omitted, `QueueService` operates on the persistent MongoDB queue automatically).
+  - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: For Gmail OAuth inbox monitoring (set Authorized Redirect URI in Google Cloud Console to `https://<your-service>.onrender.com/api/auth/google/callback`).
+  - `SMTP_USER` / `SMTP_PASS`: Gmail App Password for SMTP alerts.
+  - `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_WABA_ID` / `WHATSAPP_ACCESS_TOKEN`: Meta WhatsApp Business Cloud credentials.
 
-# Follow logs
-docker compose logs -f
-```
+### Notes for Playwright Browser Automation on Render
+- Render's native Node runtime runs API-based ATS submissions (Greenhouse/Lever) cleanly. For full Playwright Chromium form automation in production, deploy the `workers` service using `infrastructure/docker/Dockerfile.workers` (which bundles headless Chromium + system libraries) alongside `REDIS_URL` / `MONGODB_URI`.
 
 ---
 
-## 3. Cloud Production Targets
+## 3. Docker Compose Deployment
 
-### Frontend (Client) -> Vercel / Cloudflare Pages
-- Root Directory: `client`
-- Build Command: `npm run build`
-- Output Directory: `dist`
-- Environment Variables:
-  - `VITE_API_BASE_URL`: `https://api.yourdomain.com`
+Deploy the full microservice stack (MongoDB, Redis, API Server, Playwright Workers, Nginx Client):
 
-### Backend (Server) & Background Workers -> Render / AWS ECS / Container Host
-- Deploy API Server as Web Service:
-  - Command: `npm run start`
-  - Port: `5000`
-  - Health Endpoint: `/health`
-- Deploy Background Workers as Background Worker Service:
-  - Command: `node workers/dist/index.js`
-- Connect Managed MongoDB Atlas cluster (stores both application data and persistent background task queues).
-
+```bash
+docker compose up -d --build
+docker compose ps
+docker compose logs -f
+```

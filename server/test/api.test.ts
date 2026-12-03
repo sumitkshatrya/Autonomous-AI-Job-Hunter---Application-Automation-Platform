@@ -72,12 +72,14 @@ describe('Backend API Security, RBAC, CORS & Health Tests', () => {
     expect(res.body.success).toBe(false);
   });
 
-  it('should reject unlisted origins under strict production CORS policy', async () => {
+  it('should reject unlisted origins under strict production CORS policy and allow RENDER_EXTERNAL_URL', async () => {
     const origEnv = config.env;
     const origCors = config.corsOrigin;
+    const origRenderUrl = process.env.RENDER_EXTERNAL_URL;
     try {
       (config as any).env = 'production';
       (config as any).corsOrigin = 'https://app.autoapply.example';
+      process.env.RENDER_EXTERNAL_URL = 'https://autoapply-ai.onrender.com';
       const prodApp = createApp();
 
       const blocked = await request(prodApp)
@@ -90,9 +92,19 @@ describe('Backend API Security, RBAC, CORS & Health Tests', () => {
         .get('/health')
         .set('Origin', 'https://app.autoapply.example');
       expect(allowed.headers['access-control-allow-origin']).toBe('https://app.autoapply.example');
+
+      const renderAllowed = await request(prodApp)
+        .get('/health')
+        .set('Origin', 'https://autoapply-ai.onrender.com');
+      expect(renderAllowed.headers['access-control-allow-origin']).toBe('https://autoapply-ai.onrender.com');
     } finally {
       (config as any).env = origEnv;
       (config as any).corsOrigin = origCors;
+      if (origRenderUrl === undefined) {
+        delete process.env.RENDER_EXTERNAL_URL;
+      } else {
+        process.env.RENDER_EXTERNAL_URL = origRenderUrl;
+      }
     }
   });
 

@@ -23,9 +23,11 @@ export const createApp = (): Application => {
     })
   );
 
-  // Strict CORS Allowlist Configuration
-  const allowedOrigins = (config.corsOrigin || 'http://localhost:3000')
-    .split(',')
+  // Strict CORS Allowlist Configuration (auto-includes Render's external URL when hosted monolithically)
+  const allowedOrigins = [
+    ...(config.corsOrigin || 'http://localhost:3000').split(','),
+    ...(process.env.RENDER_EXTERNAL_URL ? [process.env.RENDER_EXTERNAL_URL] : []),
+  ]
     .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
