@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import {
   Search,
   MapPin,
@@ -15,40 +16,50 @@ import { api } from '../lib/api';
 
 export const DiscoverJobsPage: React.FC = () => {
   const navigate = useNavigate();
-  const [jobs, setJobs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
+
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [workplaceType, setWorkplaceType] = useState('any');
   const [source, setSource] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [applyingJobId, setApplyingJobId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const fetchJobs = async () => {
-    setLoading(true);
-    try {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(query.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const {
+    data: jobsData,
+    isLoading,
+    isFetching,
+  } = useQuery({
+    queryKey: ['jobs', debouncedQuery, workplaceType, source],
+    queryFn: async () => {
       const res = await api.get('/jobs', {
         params: {
-          query: query || undefined,
+          query: debouncedQuery || undefined,
           workplaceType: workplaceType !== 'any' ? workplaceType : undefined,
           source: source || undefined,
+          limit: 60,
         },
       });
-      setJobs(res.data.jobs || []);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+      return res.data;
+    },
+    staleTime: 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
 
-  useEffect(() => {
-    fetchJobs();
-  }, [workplaceType, source]);
+  const jobs: any[] = jobsData?.jobs || [];
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchJobs();
+    setDebouncedQuery(query.trim());
   };
 
   const handleTriggerDiscovery = async () => {
@@ -57,7 +68,7 @@ export const DiscoverJobsPage: React.FC = () => {
     try {
       const res = await api.post('/jobs/discover');
       setNotice(res.data.message);
-      await fetchJobs();
+      await queryClient.invalidateQueries({ queryKey: ['jobs'] });
     } catch (err: any) {
       setNotice(err.response?.data?.message || 'Job discovery failed');
     } finally {
@@ -112,6 +123,7 @@ export const DiscoverJobsPage: React.FC = () => {
     { key: 'lever', label: 'Lever' },
     { key: 'ashby', label: 'Ashby' },
     { key: 'workable', label: 'Workable' },
+    { key: 'linkedin', label: 'LinkedIn' },
     { key: 'remotive', label: 'Remotive' },
     { key: 'arbeitnow', label: 'Arbeitnow' },
     { key: 'jobicy', label: 'Jobicy' },
@@ -126,11 +138,16 @@ export const DiscoverJobsPage: React.FC = () => {
     <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-7xl mx-auto">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-adaptive text-white tracking-tight">
-            Discover Verified Jobs
+          <h2 className="text-xl font-bold text-adaptive text-white tracking-tight flex items-center gap-2">
+            <span>Discover Verified Jobs</span>
+            {isFetching && !isLoading && (
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                Updating...
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Normalized listings from official ATS boards (Greenhouse, Lever, Ashby, Workable) and permitted public feeds.
+            Normalized listings from official ATS boards (Greenhouse, Lever, Ashby, Workable), LinkedIn public listings, and permitted feeds.
           </p>
         </div>
 
@@ -140,7 +157,7 @@ export const DiscoverJobsPage: React.FC = () => {
           className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 self-start sm:self-auto transition-colors disabled:opacity-60"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-          <span>{isSyncing ? 'Discovering Jobs...' : 'Run Live Discovery'}</span>
+          <span>{isSyncing ? 'Discovering in Parallel...' : 'Run Live Discovery'}</span>
         </button>
       </div>
 
@@ -207,8 +224,29 @@ export const DiscoverJobsPage: React.FC = () => {
       </form>
 
       {/* Jobs Grid */}
-      {loading ? (
-        <div className="p-12 text-center text-slate-500 text-xs">Loading verified job listings...</div>
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-4 animate-pulse"
+            >
+              <div className="flex items-center justify-between">
+                <div className="h-4 w-20 rounded bg-slate-800" />
+                <div className="h-4 w-14 rounded bg-slate-800" />
+              </div>
+              <div className="space-y-2">
+                <div className="h-4 w-3/4 rounded bg-slate-800" />
+                <div className="h-3 w-1/2 rounded bg-slate-800" />
+              </div>
+              <div className="flex gap-1.5 pt-2">
+                <div className="h-5 w-14 rounded bg-slate-800" />
+                <div className="h-5 w-16 rounded bg-slate-800" />
+                <div className="h-5 w-12 rounded bg-slate-800" />
+              </div>
+            </div>
+          ))}
+        </div>
       ) : jobs.length === 0 ? (
         <div className="p-12 text-center text-slate-500 text-xs surface-panel bg-[#0f131d] rounded-2xl border border-slate-800/80">
           No active job postings match your filter. Click &quot;Run Live Discovery&quot; to fetch verified roles.

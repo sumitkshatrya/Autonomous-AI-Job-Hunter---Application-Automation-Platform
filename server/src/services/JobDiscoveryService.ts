@@ -45,7 +45,10 @@ export class JobDiscoveryService {
    * Discovers and normalizes genuine, real-time jobs from verified public ATS APIs and permitted feeds.
    * STRICT ZERO-SEED POLICY: Only real jobs with genuine public application links are discovered.
    */
-  public async discoverAllJobs(approvedSources?: JobSource[]): Promise<{
+  public async discoverAllJobs(
+    approvedSources?: JobSource[],
+    searchPrefs?: { keywords?: string; location?: string }
+  ): Promise<{
     totalDiscovered: number;
     totalNew: number;
     sourceBreakdown: Record<string, { discovered: number; newCount: number; status: string }>;
@@ -69,7 +72,10 @@ export class JobDiscoveryService {
       { source: 'remoteok', fn: () => this.fetchRemoteOKJobs() },
       { source: 'weworkremotely', fn: () => this.fetchWeWorkRemotelyJobs() },
       { source: 'internshala', fn: () => this.fetchInternshalaJobs() },
-      { source: 'linkedin', fn: () => this.fetchLinkedInJobs() },
+      {
+        source: 'linkedin',
+        fn: () => this.fetchLinkedInJobs(searchPrefs?.keywords, searchPrefs?.location),
+      },
       { source: 'wellfound', fn: () => this.fetchWellfoundJobs() },
       { source: 'ycombinator', fn: () => this.fetchYCombinatorJobs() },
       { source: 'ycombinator', fn: () => this.fetchHackerNewsStartupJobs() },
@@ -77,48 +83,55 @@ export class JobDiscoveryService {
 
     const allowedSet =
       approvedSources && approvedSources.length > 0 ? new Set<string>(approvedSources) : null;
+    const activeRunners = sourceRunners.filter((r) => !allowedSet || allowedSet.has(r.source));
 
-    for (const runner of sourceRunners) {
-      if (allowedSet && !allowedSet.has(runner.source)) {
-        continue;
-      }
+    const runnerResults = await Promise.allSettled(
+      activeRunners.map(async (runner) => ({
+        source: runner.source,
+        jobs: await runner.fn(),
+      }))
+    );
 
+    const fetchedBatches: RawJobPayload[] = [];
+    for (let i = 0; i < runnerResults.length; i++) {
+      const runner = activeRunners[i];
       if (!sourceBreakdown[runner.source]) {
         sourceBreakdown[runner.source] = { discovered: 0, newCount: 0, status: 'ok' };
       }
 
-      try {
-        const jobs = await runner.fn();
+      const settled = runnerResults[i];
+      if (settled.status === 'fulfilled') {
+        const jobs = settled.value.jobs;
         totalDiscovered += jobs.length;
         sourceBreakdown[runner.source].discovered += jobs.length;
-
-        let runnerNew = 0;
-        for (const jobPayload of jobs) {
-          const isNew = await this.saveOrUpdateJob(jobPayload);
-          if (isNew) {
-            totalNew++;
-            runnerNew++;
-          }
-        }
-        sourceBreakdown[runner.source].newCount += runnerNew;
-
-        await ConnectorConfiguration.findOneAndUpdate(
-          { source: runner.source },
-          {
-            $set: {
-              lastSyncAt: new Date(),
-              lastSyncStatus: jobs.length > 0 ? 'success' : 'partial',
-            },
-            $inc: { jobsFetchedTotal: runnerNew },
-          }
-        ).catch(() => {});
-      } catch (err: any) {
-        logger.error(`Error in live discovery source ${runner.source}: ${err.message}`);
+        fetchedBatches.push(...jobs);
+      } else {
+        logger.error(`Error in live discovery source ${runner.source}: ${settled.reason?.message || settled.reason}`);
         sourceBreakdown[runner.source].status = 'error';
       }
     }
 
-    logger.info(`Genuine live job discovery completed. Discovered: ${totalDiscovered}, New: ${totalNew}`);
+    const bulkStats = await this.bulkSaveOrUpdateJobs(fetchedBatches);
+    totalNew = bulkStats.inserted;
+
+    await Promise.allSettled(
+      Object.entries(sourceBreakdown).map(async ([src, stats]) => {
+        const addedForSource = bulkStats.insertedBySource[src] || 0;
+        stats.newCount += addedForSource;
+        await ConnectorConfiguration.findOneAndUpdate(
+          { source: src },
+          {
+            $set: {
+              lastSyncAt: new Date(),
+              lastSyncStatus: stats.discovered > 0 ? 'success' : stats.status === 'error' ? 'error' : 'partial',
+            },
+            $inc: { jobsFetchedTotal: addedForSource },
+          }
+        );
+      })
+    );
+
+    logger.info(`Genuine live job discovery completed in parallel. Discovered: ${totalDiscovered}, New: ${totalNew}`);
     return { totalDiscovered, totalNew, sourceBreakdown };
   }
 
@@ -754,10 +767,15 @@ export class JobDiscoveryService {
    * LinkedIn Jobs Connector (Live Search / Guest Feed)
    * STRICT: If external guest endpoint rate-limits (429), returns empty array without injecting mock data.
    */
-  public async fetchLinkedInJobs(): Promise<RawJobPayload[]> {
+  public async fetchLinkedInJobs(
+    keywords = 'Software Engineer',
+    location = 'Worldwide'
+  ): Promise<RawJobPayload[]> {
     try {
+      const q = encodeURIComponent(keywords.trim() || 'Software Engineer');
+      const loc = encodeURIComponent(location.trim() || 'Worldwide');
       const response = await axios.get(
-        'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=Full%20Stack%20Developer&location=India&start=0',
+        `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${q}&location=${loc}&start=0`,
         {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
@@ -1160,6 +1178,146 @@ export class JobDiscoveryService {
       if (!res.isActive) expired++;
     }
     return { checked, expired };
+  }
+
+  /**
+   * Batch deduplicates, normalizes, and upserts discovered jobs using a single MongoDB bulkWrite.
+   */
+  public async bulkSaveOrUpdateJobs(
+    payloads: RawJobPayload[]
+  ): Promise<{ inserted: number; updated: number; insertedBySource: Record<string, number> }> {
+    if (!payloads.length) {
+      return { inserted: 0, updated: 0, insertedBySource: {} };
+    }
+
+    const dedupedByKey = new Map<string, { payload: RawJobPayload; duplicateHash: string }>();
+    for (const p of payloads) {
+      if (!p.title || !p.company || !p.applicationUrl) continue;
+      const duplicateHash = hashString(`${p.company}|${p.title}|${p.location}|${p.applicationUrl}`);
+      const batchKey = `${p.source}:${p.sourceId}`;
+      if (!dedupedByKey.has(batchKey)) {
+        dedupedByKey.set(batchKey, { payload: p, duplicateHash });
+      }
+    }
+
+    const entries = Array.from(dedupedByKey.values());
+    if (!entries.length) {
+      return { inserted: 0, updated: 0, insertedBySource: {} };
+    }
+
+    const hashes = entries.map((e) => e.duplicateHash);
+    const urls = entries.map((e) => e.payload.applicationUrl);
+    const existingDocs = await Job.find({
+      $or: [{ duplicateHash: { $in: hashes } }, { applicationUrl: { $in: urls } }],
+    })
+      .select('_id source sourceId duplicateHash applicationUrl description experienceRequirement')
+      .lean();
+
+    const existingByHash = new Set(existingDocs.map((d) => d.duplicateHash));
+    const existingByUrl = new Set(existingDocs.map((d) => d.applicationUrl));
+    const existingBySourceId = new Set(existingDocs.map((d) => `${d.source}:${d.sourceId}`));
+
+    const now = new Date();
+    const ops: any[] = [];
+    const insertedBySource: Record<string, number> = {};
+    let inserted = 0;
+    let updated = 0;
+
+    for (const { payload, duplicateHash } of entries) {
+      const contactEmail = payload.contactEmail || this.extractEmail(payload.description);
+      const experienceRequirement =
+        payload.experienceRequirement || this.extractExperienceRequirement(payload.description);
+      const applicationMethod: SubmissionMethod | 'external_redirect' =
+        payload.applicationMethod ||
+        (payload.source === 'greenhouse'
+          ? 'greenhouse_api'
+          : payload.source === 'lever'
+          ? 'lever_api'
+          : payload.source === 'ashby'
+          ? 'ashby_api'
+          : payload.source === 'workable'
+          ? 'workable_api'
+          : 'playwright_browser');
+
+      const alreadyExists =
+        existingByHash.has(duplicateHash) ||
+        existingByUrl.has(payload.applicationUrl) ||
+        existingBySourceId.has(`${payload.source}:${payload.sourceId}`);
+
+      if (alreadyExists) {
+        updated++;
+        ops.push({
+          updateOne: {
+            filter: {
+              $or: [
+                { duplicateHash },
+                { applicationUrl: payload.applicationUrl },
+                { source: payload.source, sourceId: payload.sourceId },
+              ],
+            },
+            update: {
+              $set: {
+                lastVerifiedAt: now,
+                listingStatus: 'active',
+                isExpired: false,
+              },
+            },
+          },
+        });
+      } else {
+        inserted++;
+        insertedBySource[payload.source] = (insertedBySource[payload.source] || 0) + 1;
+        existingByHash.add(duplicateHash);
+        existingByUrl.add(payload.applicationUrl);
+        existingBySourceId.add(`${payload.source}:${payload.sourceId}`);
+
+        ops.push({
+          insertOne: {
+            document: {
+              sourceId: payload.sourceId,
+              source: payload.source,
+              title: payload.title,
+              company: payload.company,
+              location: payload.location,
+              country: payload.country,
+              workplaceType: payload.workplaceType,
+              employmentType: payload.employmentType,
+              experienceLevel: payload.experienceLevel,
+              experienceRequirement,
+              salaryMin: payload.salaryMin,
+              salaryMax: payload.salaryMax,
+              salaryCurrency: payload.salaryMin || payload.salaryMax ? payload.salaryCurrency || 'USD' : undefined,
+              description: payload.description,
+              requirements: payload.requirements,
+              skillsRequired: payload.skillsRequired,
+              benefits: payload.benefits,
+              applicationUrl: payload.applicationUrl,
+              applicationMethod,
+              companyLinkedinUrl: payload.companyLinkedinUrl,
+              companyWebsite: payload.companyWebsite,
+              companyPhone: payload.companyPhone,
+              contactPhone: payload.contactPhone || payload.companyPhone,
+              contactEmail,
+              duplicateHash,
+              isExpired: false,
+              listingStatus: 'active',
+              postingDate: payload.postingDate,
+              discoveredAt: now,
+              lastVerifiedAt: now,
+              rawData: payload.rawData,
+            },
+          },
+        });
+      }
+    }
+
+    if (ops.length > 0) {
+      await Job.bulkWrite(ops, { ordered: false }).catch((err: any) => {
+        logger.debug(`Bulk job upsert partial notice: ${err.message}`);
+      });
+    }
+
+    return { inserted, updated, insertedBySource };
   }
 
   /**

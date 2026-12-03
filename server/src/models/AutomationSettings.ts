@@ -45,7 +45,7 @@ const AutomationSettingsSchema = new Schema<IAutomationSettingsDocument>(
     allowedWorkplaceTypes: [{ type: String, enum: ['remote', 'hybrid', 'onsite', 'any'], default: ['remote', 'hybrid'] }],
     approvedSources: {
       type: [String],
-      default: ['greenhouse', 'lever', 'ashby', 'workable', 'remotive', 'arbeitnow', 'jobicy', 'remoteok', 'weworkremotely', 'ycombinator'],
+      default: ['greenhouse', 'lever', 'ashby', 'workable', 'remotive', 'arbeitnow', 'jobicy', 'remoteok', 'weworkremotely', 'ycombinator', 'linkedin'],
     },
     workingHours: {
       enabled: { type: Boolean, default: false },

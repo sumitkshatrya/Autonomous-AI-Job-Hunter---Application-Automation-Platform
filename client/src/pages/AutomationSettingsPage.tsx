@@ -21,6 +21,7 @@ const AVAILABLE_SOURCES = [
   'remoteok',
   'weworkremotely',
   'ycombinator',
+  'linkedin',
   'wellfound',
   'internshala',
 ];

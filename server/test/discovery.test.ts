@@ -2,6 +2,7 @@ import http from 'http';
 import axios from 'axios';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { JobDiscoveryService } from '../src/services/JobDiscoveryService';
+import { Job } from '../src/models/Job';
 
 describe('Autonomous Job Discovery Connectors & Listing Verification', () => {
   const service = new JobDiscoveryService();
@@ -197,5 +198,89 @@ describe('Autonomous Job Discovery Connectors & Listing Verification', () => {
 
     const remotiveJobs = await service.fetchRemotiveJobs();
     expect(remotiveJobs).toEqual([]);
+  });
+
+  it('should parse LinkedIn public guest search HTML with dynamic keywords and location', async () => {
+    const getSpy = vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      data: `
+        <ul>
+          <li>
+            <h3 class="base-search-card__title">Senior TypeScript Engineer</h3>
+            <h4 class="base-search-card__subtitle"><a href="#">CloudScale Labs</a></h4>
+            <span class="job-search-card__location">Bengaluru, India</span>
+            <a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/987654321?tracking=abc">View</a>
+          </li>
+        </ul>
+      `,
+    } as any);
+
+    const linkedInJobs = await service.fetchLinkedInJobs('TypeScript Engineer', 'India');
+    expect(getSpy).toHaveBeenCalledWith(
+      expect.stringContaining('keywords=TypeScript%20Engineer&location=India'),
+      expect.any(Object)
+    );
+    expect(linkedInJobs).toHaveLength(1);
+    expect(linkedInJobs[0].source).toBe('linkedin');
+    expect(linkedInJobs[0].title).toBe('Senior TypeScript Engineer');
+    expect(linkedInJobs[0].company).toBe('CloudScale Labs');
+    expect(linkedInJobs[0].applicationUrl).toBe('https://www.linkedin.com/jobs/view/987654321');
+  });
+
+  it('should deduplicate and batch-save discovered jobs in a single MongoDB bulkWrite', async () => {
+    const findChain = {
+      select: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([
+          {
+            source: 'remotive',
+            sourceId: 'existing-1',
+            duplicateHash: 'hash-existing',
+            applicationUrl: 'https://remotive.com/existing-1',
+          },
+        ]),
+      }),
+    };
+    const findSpy = vi.spyOn(Job, 'find').mockReturnValue(findChain as any);
+    const bulkSpy = vi.spyOn(Job, 'bulkWrite').mockResolvedValue({ ok: 1 } as any);
+
+    const stats = await service.bulkSaveOrUpdateJobs([
+      {
+        sourceId: 'existing-1',
+        source: 'remotive',
+        title: 'Existing Engineer',
+        company: 'Existing Co',
+        location: 'Remote',
+        country: 'Worldwide',
+        workplaceType: 'remote',
+        employmentType: 'full_time',
+        experienceLevel: 'mid',
+        description: 'Desc',
+        requirements: [],
+        skillsRequired: ['React'],
+        benefits: [],
+        applicationUrl: 'https://remotive.com/existing-1',
+      },
+      {
+        sourceId: 'new-2',
+        source: 'greenhouse',
+        title: 'New Platform Engineer',
+        company: 'New Co',
+        location: 'Remote',
+        country: 'United States',
+        workplaceType: 'remote',
+        employmentType: 'full_time',
+        experienceLevel: 'senior',
+        description: 'Build TypeScript APIs',
+        requirements: [],
+        skillsRequired: ['TypeScript'],
+        benefits: [],
+        applicationUrl: 'https://boards.greenhouse.io/newco/jobs/2',
+      },
+    ]);
+
+    expect(findSpy).toHaveBeenCalledTimes(1);
+    expect(bulkSpy).toHaveBeenCalledTimes(1);
+    expect(stats.updated).toBe(1);
+    expect(stats.inserted).toBe(1);
+    expect(stats.insertedBySource.greenhouse).toBe(1);
   });
 });

@@ -53,7 +53,7 @@ export class AdminController {
       { source: 'remoteok', displayName: 'RemoteOK Public API', isEnabled: true },
       { source: 'weworkremotely', displayName: 'WeWorkRemotely RSS Feed', isEnabled: true },
       { source: 'ycombinator', displayName: 'HN / YC Hiring Feed', isEnabled: true },
-      { source: 'linkedin', displayName: 'LinkedIn (Permitted Guest / Integration)', isEnabled: false },
+      { source: 'linkedin', displayName: 'LinkedIn Public Guest Job Search', isEnabled: true },
       { source: 'indeed', displayName: 'Indeed (Authorized Feed Required)', isEnabled: false },
       { source: 'naukri', displayName: 'Naukri (Authorized Feed Required)', isEnabled: false },
       { source: 'wellfound', displayName: 'Wellfound (Public Listing Feed)', isEnabled: true },

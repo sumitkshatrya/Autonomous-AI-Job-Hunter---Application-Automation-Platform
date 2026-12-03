@@ -9,6 +9,7 @@ import mongoose from 'mongoose';
 import { createApp } from './app';
 import { config } from './config';
 import { logger } from './utils/logger';
+import { Job } from './models/Job';
 import { JobDiscoveryService } from './services/JobDiscoveryService';
 
 async function bootstrap() {
@@ -46,6 +47,18 @@ async function bootstrap() {
     // 🚀 Start Zero-Click 24/7 Autonomous Job Hunter & Application Engine
     const { AutonomousHunterService } = await import('./services/AutonomousHunterService');
     AutonomousHunterService.getInstance().startAutopilotLoop(10 * 60 * 1000); // Discovers and applies 24/7 every 10 minutes
+
+    // Seed live public ATS/board listings asynchronously on fresh deployments so UI loads jobs immediately
+    Job.countDocuments({ isExpired: false })
+      .then((count) => {
+        if (count === 0) {
+          logger.info('No active jobs in database yet — starting non-blocking initial live discovery warm-up...');
+          new JobDiscoveryService().discoverAllJobs().catch((err) => {
+            logger.warn(`Initial discovery warm-up notice: ${err.message}`);
+          });
+        }
+      })
+      .catch(() => {});
   } catch (err: any) {
     logger.warn(`MongoDB initial connection notice: ${err.message}. Server running with runtime resilience.`);
   }

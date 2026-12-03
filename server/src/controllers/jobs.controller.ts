@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { Job } from '../models/Job';
 import { AutomationSettings } from '../models/AutomationSettings';
+import { CandidateProfile } from '../models/CandidateProfile';
 import { BackgroundTask } from '../models/BackgroundTask';
 import { Application } from '../models/Application';
 import { JobDiscoveryService } from '../services/JobDiscoveryService';
@@ -39,11 +40,15 @@ export class JobsController {
       filter.source = query.source;
     }
 
-    const total = await Job.countDocuments(filter);
-    const jobs = await Job.find(filter)
-      .sort({ discoveredAt: -1 })
-      .skip((query.page - 1) * query.limit)
-      .limit(query.limit);
+    const [total, jobs] = await Promise.all([
+      Job.countDocuments(filter),
+      Job.find(filter)
+        .select('-rawData -description -requirements -benefits -embedding')
+        .sort({ discoveredAt: -1 })
+        .skip((query.page - 1) * query.limit)
+        .limit(query.limit)
+        .lean(),
+    ]);
 
     res.json({
       success: true,
@@ -83,9 +88,18 @@ export class JobsController {
   }
 
   public static async triggerDiscovery(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const settings = req.userId ? await AutomationSettings.findOne({ userId: req.userId }) : null;
+    const [settings, profile] = await Promise.all([
+      req.userId ? AutomationSettings.findOne({ userId: req.userId }).lean() : null,
+      req.userId ? CandidateProfile.findOne({ userId: req.userId }).select('currentLocation preferences').lean() : null,
+    ]);
+
     const approved = settings?.approvedSources?.length ? (settings.approvedSources as any) : undefined;
-    const result = await discoveryService.discoverAllJobs(approved);
+    const searchPrefs = {
+      keywords: profile?.preferences?.desiredJobTitles?.[0],
+      location: profile?.preferences?.desiredCountries?.[0] || profile?.currentLocation,
+    };
+
+    const result = await discoveryService.discoverAllJobs(approved, searchPrefs);
     res.json({
       success: true,
       message: `Job discovery completed. Discovered: ${result.totalDiscovered}, New: ${result.totalNew}`,

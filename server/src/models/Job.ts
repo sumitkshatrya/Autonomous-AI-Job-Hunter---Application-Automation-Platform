@@ -132,6 +132,8 @@ const JobSchema = new Schema<IJobDocument>(
 );
 
 JobSchema.index({ source: 1, sourceId: 1 }, { unique: true });
+JobSchema.index({ isExpired: 1, discoveredAt: -1 });
+JobSchema.index({ isExpired: 1, source: 1, discoveredAt: -1 });
 JobSchema.index({ isExpired: 1, listingStatus: 1, discoveredAt: -1 });
 JobSchema.index({ company: 'text', title: 'text', skillsRequired: 'text' });
 
