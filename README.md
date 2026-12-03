@@ -1,141 +1,162 @@
-# AutoApply AI 🚀
+# AutoApply AI
+
 ### Autonomous AI Job Hunter & Application Automation Platform
-> **Find Jobs. Apply Automatically. Get Hired.**
 
-AutoApply AI is an enterprise-grade, multi-tenant autonomous SaaS platform designed to completely automate a candidate's job-hunting workflow. Following a one-time onboarding and fact verification process, the platform continuously discovers jobs worldwide, matches candidate resumes using vector embeddings and configurable weighted criteria, tailors truthful application documents, submits applications through authorized integrations, conducts personalized recruiter outreach, monitors incoming replies, detects interview invitations, and delivers daily performance reports.
+> **Verified Discovery. Truthful Tailoring. Audited Autonomous Applications.**
 
----
-
-## 🌟 Key Features
-
-- **Worldwide Autonomous Job Discovery**: Ingests opportunities continuously from Greenhouse Job Board API, Lever Postings API, Remotive API, and public company career pages with deterministic SHA-256 deduplication and rate limiting.
-- **AI Resume Intelligence Agent**: Deep fact extraction from PDF and DOCX files. Formulates structured skills, verified work histories, quantified achievements, and profile completeness scores. Preserves original resumes immutably.
-- **AI Job Matching Engine**: Vector semantic search blended with configurable multi-factor weighted scoring:
-  - Skills: **35%**
-  - Experience: **25%**
-  - Job Title: **15%**
-  - Location: **10%**
-  - Seniority: **10%**
-  - Keywords: **5%**
-  - *Strict eligibility rules* enforce workplace compatibility (remote/hybrid/onsite) and legal work authorizations.
-- **AI Application Generation Agent**: Synthesizes ATS-optimized tailored resume bullet points, company-specific personalized cover letters, and truthful answers to standard screening questions without hallucinating. Saves immutable `ApprovedSnapshot` records for complete audit compliance.
-- **Autonomous Application Submission Engine**: Adapter architecture supporting Greenhouse API, Lever Postings flow, and permitted Playwright browser automation with anti-bot and CAPTCHA safeguards (automatic fallback to manual handoff when automation is prohibited).
-- **AI Recruiter Outreach Agent**: Discovers publicly available talent acquisition and engineering contacts. Dispatches 1-to-1 personalized emails with candidate highlights, portfolio links, and mandatory opt-out/unsubscribe compliance.
-- **Official WhatsApp Business Cloud API**: Delivers real-time interview invitation alerts, daily pipeline digests, and application status updates using pre-approved Meta Business utility templates.
-- **Email & Reply Intelligence**: Continuously monitors connected mailboxes, classifies incoming recruiter messages (interview invitations, assessments, rejections), extracts calendar dates and video conference links, and updates application statuses.
-- **12 Dedicated BullMQ Queues**: Background worker cluster managing job discovery, matching, document synthesis, submissions, recruiter outreach, email monitoring, and analytics with automatic recovery and exponential backoff.
-- **Futuristic Dark SaaS Dashboard**: Complete 16-view interface built with React 18, Vite, TypeScript, Tailwind CSS, DaisyUI, Zustand, and TanStack Query.
-- **Security & Multi-Tenant Isolation**: Tenant isolation enforcement on every query, AES-256-GCM token encryption, JWT authentication, RBAC authorization, and comprehensive audit logs.
+AutoApply AI is a full-stack, multi-tenant autonomous career automation SaaS platform built with TypeScript, React, Express, MongoDB, Redis/BullMQ, and Playwright. Following candidate onboarding and resume verification, the platform discovers live job listings across official ATS APIs and permitted feeds, scores candidate fit with explainable weighted criteria, generates truthful tailored PDF/DOCX resumes and cover letters, submits applications via API and Playwright adapters with strict CAPTCHA/manual-handoff safeguards, monitors Gmail/SMTP replies for interview invitations, and logs every action to an isolated audit trail.
 
 ---
 
-## 🏗 Monorepo Architecture
+## Key Capabilities
 
-```
+### 1. Autonomous Job Discovery & Listing Verification
+- **Supported Sources**: Greenhouse Job Board API, Lever Postings API, Ashby Public Job Board API, Workable Public API, Remotive, Arbeitnow, Jobicy, RemoteOK, WeWorkRemotely, and YC/HN hiring feeds.
+- **Compliance-First Feeds**: LinkedIn, Indeed, and Naukri return empty results unless authorized/partner integrations are configured (zero hardcoded jobs, zero anti-bot bypass).
+- **Deduplication & Availability Checks**: SHA-256 deduplication (`duplicateHash`), first-seen (`discoveredAt`) and last-verified (`lastVerifiedAt`) timestamps, and live HTTP verification (`200` vs `404`/`410`/closed-text expiry detection).
+
+### 2. Explainable AI Job Matching Engine
+- Weighted multi-factor evaluation blended with optional semantic similarity:
+  - **Skills**: `35%`
+  - **Experience**: `25%`
+  - **Job Title**: `15%`
+  - **Location**: `10%`
+  - **Seniority**: `10%`
+  - **Keywords**: `5%`
+- Produces explainable outputs: matched skills, missing skills, employment-type and salary compatibility, `reasonsForMatching`, `reasonsForRejection`, and `applicationRecommendation` with user-configurable minimum match thresholds.
+
+### 3. Truthful AI Resume Intelligence & Document Export
+- Parses **PDF** (`pdf-parse`) and **DOCX** (`mammoth`) resumes into structured work history, education, skills, and project experience while preserving immutable original resume records.
+- Performs ATS keyword coverage and resume quality scoring (`atsScore`, `matchedKeywords`, `missingKeywords`, `qualityScore`).
+- Exports job-tailored resumes as **PDF** (`pdfkit`) and **DOCX** (`docx`) without inventing employment history, dates, degrees, or unverified skills.
+
+### 4. Modular Autonomous Application Engine
+- **Submission Adapters**:
+  - `GreenhouseSubmissionAdapter` & `LeverSubmissionAdapter` (official API submission when board/API credentials are configured, with Playwright fallback).
+  - `PlaywrightBrowserAdapter` (maps verified candidate fields, uploads PDF resume, verifies POST responses/DOM/URL employer confirmation receipts).
+- **Safety, Idempotency & Manual Handoff**:
+  - Atomic database submission locks and `idempotencyKey` tracking prevent duplicate submissions.
+  - Automatically pauses into `manual_handoff` status on CAPTCHA, login/MFA gates, missing mandatory unverified fields, prohibited domains, or uncertain submission outcomes.
+  - Never marks an application `applied` without employer confirmation evidence (`POST /api/applications/:id/complete-handoff` allows users to submit manual confirmations with an employer receipt ID).
+
+### 5. Communications, Multi-Agent Queues & Security
+- **Email & Interview Intelligence**: Gmail OAuth2 inbox synchronization (`/api/email/sync`), SMTP credential verification (`transporter.verify()`), automatic interview/assessment/rejection classification, calendar link extraction, and reply draft generation.
+- **WhatsApp Business Cloud**: Live credential and template verification via Meta Graph API (`WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`).
+- **Background Worker Architecture**: 16 standardized queue channels (`QUEUE_NAMES`) backed by **BullMQ + Redis** (`ioredis`) with dead-letter queues and automatic **MongoDB Persistent Queue** (`BackgroundTask`) fallback when Redis is not configured.
+- **Multi-Tenant Security**: JWT authentication, `bcrypt` password hashing (cost 12), AES-256-GCM credential encryption (`crypto.ts`), tenant isolation middleware, RBAC (`admin` routes), strict production CORS allowlist, and rate limiting.
+- **21-View Responsive UI**: React 18 + Tailwind CSS + DaisyUI interface supporting Dark & Light themes across desktop, tablet, and mobile viewports.
+
+---
+
+## Monorepo Architecture
+
+```text
 autoapply-ai/
-├── client/              # React 18 + Vite + TypeScript + Tailwind CSS + DaisyUI
-├── server/              # Node.js + Express + TypeScript + Mongoose + JWT
-├── workers/             # Dedicated BullMQ worker processes (12 queues)
-├── shared/              # Shared TypeScript contracts, Zod schemas, scoring models
-├── infrastructure/      # Multi-stage Dockerfiles and Nginx configurations
-├── docs/                # Architecture, API specifications, and deployment guides
-├── docker-compose.yml   # Full-stack container orchestration
-└── package.json         # Root npm workspaces manifest
+├── client/                 # React 18 + Vite + TypeScript + Tailwind CSS + DaisyUI + Zustand
+├── server/                 # Node.js + Express + TypeScript + Mongoose + Playwright + PDFKit + DOCX
+├── workers/                # Standalone BullMQ + MongoDB background worker engine
+├── shared/                 # Shared TypeScript interfaces, constants (QUEUE_NAMES), and Zod schemas
+├── infrastructure/docker/  # Multi-stage Dockerfiles for client (Nginx), server, and Playwright workers
+├── docs/                   # Architecture, API specification, and cloud deployment guides
+├── .github/workflows/      # GitHub Actions CI/CD pipeline (build, Playwright deps, Vitest suites)
+├── docker-compose.yml      # Full-stack orchestration (MongoDB, Redis, API, Workers, Client)
+├── render.yaml             # Render Blueprint for one-click cloud deployment
+└── package.json            # Root npm workspaces manifest
 ```
 
 ---
 
-## ⚡ Quick Start
+## Quick Start (Local Development)
 
-### 1. Installation
-Clone the repository and install all dependencies across workspaces:
+### Prerequisites
+- **Node.js 20+** (Node.js `22` recommended)
+- **MongoDB** (local instance or MongoDB Atlas `MONGODB_URI`)
+- *(Optional)* **Redis** for BullMQ distributed queues (falls back cleanly to MongoDB persistent queues if omitted)
+
+### 1. Install Dependencies & Build Workspaces
 ```bash
 npm install
-```
-
-### 2. Build Shared Schemas
-```bash
 npm run build:shared
+npm run build:server
+npm run build:workers
 ```
 
-### 3. Environment Variables
-Copy `.env.example` to `.env`:
+### 2. Configure Environment Variables
+Copy the environment template and fill in your credentials (never commit `.env`):
 ```bash
 cp .env.example .env
 ```
-*(The system runs in full sandbox / development mode out-of-the-box even without third-party API keys!)*
 
-### 4. Run Development Stack
+Key environment variables in [`.env.example`](.env.example):
+| Variable | Purpose | Required |
+| :--- | :--- | :--- |
+| `MONGODB_URI` | MongoDB / Atlas connection string | Yes |
+| `JWT_SECRET` | Secret for signing auth & OAuth state JWTs | Yes (Production) |
+| `ENCRYPTION_KEY` | 32-byte hex or secret string for AES-256-GCM credentials | Yes (Production) |
+| `CORS_ORIGIN` | Comma-separated allowed frontend origins | Yes (Production) |
+| `GEMINI_API_KEY` | Google Gemini API key (`AI_PROVIDER=gemini`) | Recommended |
+| `OPENAI_API_KEY` | OpenAI key fallback (`AI_PROVIDER=openai`) | Optional |
+| `REDIS_URL` | Redis URL for BullMQ (`redis://` or `rediss://`) | Optional |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Gmail OAuth inbox sync & reply drafts | Optional |
+| `SMTP_USER` / `SMTP_PASS` | Verified SMTP email alerts | Optional |
+| `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_ACCESS_TOKEN` | Meta WhatsApp Business Cloud API | Optional |
+
+### 3. Run the Development Servers
 ```bash
-# Terminal 1: Run Backend REST API Server (Port 5000)
+# Terminal 1: Backend API Server (Port 5000)
 npm run dev:server
 
-# Terminal 2: Run Dedicated Background Workers
+# Terminal 2: Background Worker Engine
 npm run dev:workers
 
-# Terminal 3: Run Frontend Client (Port 3000)
+# Terminal 3: Frontend Client (Port 3000)
 npm run dev:client
 ```
-Open [http://localhost:3000](http://localhost:3000) in your browser. Click **"⚡ One-Click Instant Demo Login"** on the login page to immediately explore the workspace.
+Open [http://localhost:3000](http://localhost:3000), create an account on `/register`, and complete the Onboarding Wizard.
 
 ---
 
-## 🧪 Running the Test Suite
+## Building & Running Automated Tests
 
-Run unit, integration, connector, and multi-tenant security isolation tests:
 ```bash
-npm run test
+# Build all packages (shared -> server -> workers -> client)
+npm run build
+
+# Typecheck React client
+npx tsc --noEmit --project client/tsconfig.json
+
+# Run all automated Vitest suites (server, workers, and client)
+npm test
 ```
-All 7 test suites (19 test cases) pass with zero errors.
+
+Individual test commands:
+- `npm run test:server` — API security/RBAC/CORS, Playwright application engine, job discovery & HTTP verification, matching, resume intelligence/parsing, email/recruiter compliance, and crypto (`10` test files, `35` tests).
+- `npm run test:workers` — Worker task schema, queue constants, locking transitions, and payload validation (`1` test file, `6` tests). *(Requires `server` to be built via `npm run build:server` first.)*
+- `npm run test:client` — Theme & auth stores, UI components, and React page SSR smoke tests (`1` test file, `4` tests).
 
 ---
 
-## 🐳 Docker Deployment
+## Deployment
 
-To spin up the entire production-grade stack (MongoDB + API + Background Workers + Client):
+### Option 1: Render Blueprint (Recommended for Quick Cloud Hosting)
+This repository includes [`render.yaml`](render.yaml) to deploy the monolithic web service (serving the compiled React SPA, REST API, `/health` probe, and 24/7 autopilot loop on a single URL):
+1. Push to GitHub and open [Render Dashboard](https://dashboard.render.com) → **New +** → **Blueprint**.
+2. Connect your repository (`main` branch).
+3. Provide `MONGODB_URI`, `GEMINI_API_KEY`, and any optional integration keys (`JWT_SECRET` and `ENCRYPTION_KEY` auto-generate).
+4. See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for detailed configuration, OAuth callback URLs, and Playwright Docker worker guidance.
+
+### Option 2: Docker Compose (Full Microservice Stack)
+Starts **MongoDB 7.0**, **Redis 7**, **API Server**, **Playwright Workers** (`mcr.microsoft.com/playwright`), and **Nginx Client**:
 ```bash
 docker compose up -d --build
 ```
-
-Access services:
-- **Client (Web UI)**: [http://localhost:3000](http://localhost:3000)
-- **API Server & Health**: [http://localhost:5000/health](http://localhost:5000/health)
+- **Web UI**: [http://localhost:3000](http://localhost:3000)
+- **Health Endpoint**: [http://localhost:5000/health](http://localhost:5000/health)
 
 ---
 
-## 🌐 Live Production Hosting & Deployment
-
-AutoApply AI supports three streamlined live hosting architectures:
-
-### Option A: Monolithic Full-Stack Hosting (Render / VPS / EC2)
-The backend Express server automatically compiles and serves the React SPA frontend from `client/dist` when hosted together:
-1. **Repository**: Connect your GitHub repository to Render or your container host.
-2. **Environment**: Node.js
-3. **Build Command**: `npm run build`
-4. **Start Command**: `npm start`
-5. **Environment Variables**: Set the variables from `.env.example` (especially `MONGODB_URI`, `JWT_SECRET`, `AI_PROVIDER`, `GEMINI_API_KEY`).
-6. The entire platform (Frontend, Backend REST API, 24/7 Autopilot Engine, Health Checks) is accessible on a single URL!
-
-### Option B: Decoupled Hosting (Vercel Frontend + Render Backend)
-- **Backend (Render / VPS / Container Host)**:
-  - Build Command: `npm run build:shared && npm run build:server`
-  - Start Command: `npm start`
-  - Set `CORS_ORIGIN=https://your-frontend.vercel.app`
-- **Frontend (Vercel / Netlify)**:
-  - Framework: Vite
-  - Root Directory: `client`
-  - Build Command: `npm run build`
-  - Output Directory: `dist`
-  - Environment Variable: `VITE_API_URL=https://your-backend-api.onrender.com`
-
-### Option C: Containerized Deployment (Docker / Cloud Run / Kubernetes)
-```bash
-# Build and run the entire stack with single command
-docker compose up -d --build
-```
-
----
-
-## 📄 License & Compliance
-This software adheres strictly to authorized API standards, legal anti-spam requirements (CAN-SPAM / GDPR opt-out handling), and anti-bot website restrictions.
-
+## Compliance & Safeguards
+- No CAPTCHA solving or anti-bot circumvention (`manual_handoff` workflow pauses safely for user action).
+- No unauthorized scraping of restricted job boards; prefers official public ATS APIs and permitted feeds.
+- Strictly truthful resume tailoring with immutable snapshot archiving (`ApprovedSnapshot`).
+- Mandatory opt-out support in 1-to-1 recruiter outreach communications.
