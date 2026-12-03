@@ -50,7 +50,7 @@ docker compose logs -f
 - Environment Variables:
   - `VITE_API_BASE_URL`: `https://api.yourdomain.com`
 
-### Backend (Server) & Background Workers -> Render / Railway / AWS ECS
+### Backend (Server) & Background Workers -> Render / AWS ECS / Container Host
 - Deploy API Server as Web Service:
   - Command: `npm run start`
   - Port: `5000`

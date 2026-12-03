@@ -107,9 +107,9 @@ Access services:
 
 AutoApply AI supports three streamlined live hosting architectures:
 
-### Option A: Monolithic Full-Stack Hosting (Render / Railway / VPS / EC2)
+### Option A: Monolithic Full-Stack Hosting (Render / VPS / EC2)
 The backend Express server automatically compiles and serves the React SPA frontend from `client/dist` when hosted together:
-1. **Repository**: Connect your GitHub repository to Render / Railway.
+1. **Repository**: Connect your GitHub repository to Render or your container host.
 2. **Environment**: Node.js
 3. **Build Command**: `npm run build`
 4. **Start Command**: `npm start`
@@ -117,7 +117,7 @@ The backend Express server automatically compiles and serves the React SPA front
 6. The entire platform (Frontend, Backend REST API, 24/7 Autopilot Engine, Health Checks) is accessible on a single URL!
 
 ### Option B: Decoupled Hosting (Vercel Frontend + Render Backend)
-- **Backend (Render / Railway)**:
+- **Backend (Render / VPS / Container Host)**:
   - Build Command: `npm run build:shared && npm run build:server`
   - Start Command: `npm start`
   - Set `CORS_ORIGIN=https://your-frontend.vercel.app`

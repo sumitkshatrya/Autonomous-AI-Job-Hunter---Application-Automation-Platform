@@ -14,7 +14,7 @@ import { JobDiscoveryService } from './services/JobDiscoveryService';
 async function bootstrap() {
   const app = createApp();
 
-  // 1. Bind HTTP listener immediately so cloud health checks (Render/Railway/AWS/GCP) pass instantly
+  // 1. Bind HTTP listener immediately so cloud health checks (Render/AWS/GCP) pass instantly
   const server = app.listen(config.port, '0.0.0.0', () => {
     logger.info(`🚀 AutoApply AI REST Server running on port ${config.port} (${config.env})`);
   });

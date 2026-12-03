@@ -100,7 +100,7 @@ export const createApp = (): Application => {
   // REST API Routes
   app.use('/api', routes);
 
-  // Serve static client build in production if available (Render / Railway / VPS / Monolithic hosting)
+  // Serve static client build in production if available (Render / VPS / Monolithic hosting)
   const clientDistPath = path.resolve(__dirname, '../../client/dist');
   if (fs.existsSync(clientDistPath)) {
     app.use(express.static(clientDistPath));
