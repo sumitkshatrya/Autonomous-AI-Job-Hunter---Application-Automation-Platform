@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Mail, Plus, ShieldCheck, CheckCircle2, MessageSquare, Sparkles, RefreshCw } from 'lucide-react';
+import { Plus, RefreshCw, Sparkles, Send } from 'lucide-react';
 import { api } from '../lib/api';
 
 export const EmailCenterPage: React.FC = () => {
   const [accounts, setAccounts] = useState<any[]>([]);
+  const [messages, setMessages] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
   const [smtpForm, setSmtpForm] = useState({
     emailAddress: '',
@@ -14,145 +16,151 @@ export const EmailCenterPage: React.FC = () => {
     user: '',
     pass: '',
   });
-  const [simulating, setSimulating] = useState(false);
-  const [simReplyType, setSimReplyType] = useState('interview');
-  const [testingNotification, setTestingNotification] = useState(false);
+  const [previewInput, setPreviewInput] = useState({
+    senderEmail: 'recruiter@company.com',
+    subject: 'Interview Invitation - Software Engineer',
+    body: 'We reviewed your application and would like to schedule a 45-minute video interview on Thursday: https://calendly.com/team/interview',
+  });
+  const [previewResult, setPreviewResult] = useState<any>(null);
+  const [replyDraft, setReplyDraft] = useState<{ subject: string; body: string } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const handleTestNotification = async () => {
-    setTestingNotification(true);
+  const loadEmailCenter = async () => {
+    setLoading(true);
     try {
-      const res = await api.post('/email/test-notification', { email: 'skumar21082001@gmail.com' });
-      alert(res.data?.message || 'Notification dispatched to skumar21082001@gmail.com successfully!');
-    } catch (err: any) {
-      alert(`Error sending test notification: ${err.response?.data?.message || err.message}`);
-    } finally {
-      setTestingNotification(false);
-    }
-  };
-
-  const fetchAccounts = async () => {
-    try {
-      const res = await api.get('/email/accounts');
-      setAccounts(res.data.accounts || []);
-    } catch (err) {
-      console.error(err);
+      const [accRes, feedRes] = await Promise.allSettled([
+        api.get('/email/accounts'),
+        api.get('/email/feed'),
+      ]);
+      if (accRes.status === 'fulfilled') setAccounts(accRes.value.data.accounts || []);
+      if (feedRes.status === 'fulfilled') setMessages(feedRes.value.data.messages || []);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchAccounts();
+    loadEmailCenter();
   }, []);
 
-  const handleConnectSmtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSyncGmail = async () => {
+    setSyncing(true);
+    setNotice(null);
     try {
-      await api.post('/email/connect-smtp', smtpForm);
-      alert('Email account connected successfully!');
-      setShowConnectModal(false);
-      await fetchAccounts();
+      const res = await api.post('/email/sync');
+      setNotice(res.data.message);
+      await loadEmailCenter();
     } catch (err: any) {
-      alert(`Error connecting email: ${err.response?.data?.message || err.message}`);
+      setNotice(err.response?.data?.message || err.message);
+    } finally {
+      setSyncing(false);
     }
   };
 
-  const handleSimulateReply = async () => {
-    setSimulating(true);
-    let subject = 'Invitation to Interview - Technical Round';
-    let body = 'Hi, We reviewed your application and would love to schedule a 45-minute video interview. Let us know your availability for this coming Tuesday: https://calendly.com/techcorp/interview';
-
-    if (simReplyType === 'rejection') {
-      subject = 'Update on your application with CloudFlow';
-      body = 'Thank you for your interest. Unfortunately, we have decided to pursue other applicants whose qualifications more closely align with the role.';
-    } else if (simReplyType === 'assessment') {
-      subject = 'Next Steps: Technical Coding Assessment';
-      body = 'Please complete the following Hackerrank assessment link within 48 hours to proceed to the engineering team review.';
-    }
-
+  const handleConnectSmtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
     try {
-      await api.post('/email/simulate-reply', {
-        senderEmail: 'recruiter@techcorp.io',
-        subject,
-        body,
-      });
-      alert('Inbound email simulated! The Email Intelligence Agent has classified the reply and updated your application status.');
+      const res = await api.post('/email/connect-smtp', smtpForm);
+      setNotice(res.data.message);
+      setShowConnectModal(false);
+      await loadEmailCenter();
     } catch (err: any) {
-      alert(err.message);
-    } finally {
-      setSimulating(false);
+      alert(`SMTP verification failed: ${err.response?.data?.message || err.message}`);
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setNotice(null);
+    try {
+      const res = await api.post('/email/test-notification');
+      setNotice(res.data.message);
+    } catch (err: any) {
+      setNotice(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleClassifyPreview = async () => {
+    try {
+      const [classRes, draftRes] = await Promise.all([
+        api.post('/email/classify-preview', previewInput),
+        api.post('/email/reply-draft', previewInput),
+      ]);
+      setPreviewResult(classRes.data.analysis);
+      setReplyDraft(draftRes.data.draft);
+    } catch (err: any) {
+      setNotice(err.response?.data?.message || err.message);
     }
   };
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 space-y-6 sm:space-y-8 max-w-6xl mx-auto">
-      {/* Header */}
+    <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-6xl mx-auto">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-extrabold text-white tracking-tight flex items-center gap-2">
-            <span>Email Center & Reply Intelligence</span>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/30 flex items-center gap-1">
-              <ShieldCheck className="w-3 h-3" />
-              <span>OAuth 2.0 & SMTP Integration</span>
-            </span>
+          <h2 className="text-xl font-bold text-adaptive text-white tracking-tight">
+            Email & Recruiter Intelligence
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Connect your mailbox for authorized 1-to-1 recruiter sending and autonomous reply intelligence (detecting interview dates, rejections, and next steps).
+            Sync Gmail via OAuth 2.0, verify SMTP accounts, classify recruiter emails, and draft professional replies.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleSyncGmail}
+            disabled={syncing}
+            className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span>{syncing ? 'Syncing Inbox...' : 'Sync Gmail Inbox'}</span>
+          </button>
+
           <button
             onClick={handleTestNotification}
-            disabled={testingNotification}
-            className="btn btn-sm btn-outline border-blue-500/40 text-blue-400 hover:bg-blue-950/40 hover:text-white rounded-lg gap-1.5 text-xs font-semibold"
-            title="Dispatch a test job application notification to your Gmail"
+            className="h-9 px-3.5 rounded-lg border border-slate-700 hover:bg-slate-800/50 text-xs font-medium text-adaptive text-slate-200 inline-flex items-center gap-1.5"
           >
-            <Mail className={`w-3.5 h-3.5 ${testingNotification ? 'animate-spin' : ''}`} />
-            <span>{testingNotification ? 'Sending Alert...' : 'Test Gmail Alert'}</span>
+            <Send className="w-3.5 h-3.5" />
+            <span>Test Alert</span>
           </button>
 
           <button
             onClick={() => setShowConnectModal(true)}
-            className="btn btn-sm btn-primary bg-blue-600 hover:bg-blue-700 text-white rounded-lg gap-2 text-xs font-semibold"
+            className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Connect Email Account</span>
+            <span>Connect SMTP</span>
           </button>
         </div>
       </div>
 
-      {/* Connected Accounts */}
-      <div className="space-y-4">
-        <h3 className="text-sm font-bold text-white tracking-tight">Active Connected Mailboxes</h3>
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs text-blue-300">
+          {notice}
+        </div>
+      )}
 
+      {/* Connected Accounts */}
+      <div className="space-y-3">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Verified Mailboxes</h3>
         {loading ? (
-          <div className="p-12 text-center text-slate-500 text-xs">Loading email configuration...</div>
+          <div className="p-8 text-center text-xs text-slate-500">Loading email accounts...</div>
         ) : accounts.length === 0 ? (
-          <div className="p-6 rounded-2xl border border-slate-800 bg-slate-900/40 text-xs text-slate-400 space-y-2">
-            <p className="font-semibold text-slate-200">No external mailbox connected yet.</p>
-            <p>
-              When no account is attached, the system operates in verified sandbox mode, logging simulated outreach safely without sending unapproved emails.
-            </p>
-            <button
-              onClick={() => setShowConnectModal(true)}
-              className="btn btn-xs btn-outline border-slate-700 text-blue-400 hover:bg-slate-800 rounded-lg mt-2"
-            >
-              Configure SMTP or Gmail
-            </button>
+          <div className="p-6 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 text-xs text-slate-400">
+            No verified mailbox connected yet. Connect Gmail OAuth from Integrations or configure verified SMTP above.
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {accounts.map((acc) => (
-              <div key={acc._id} className="p-5 rounded-2xl border border-slate-800 bg-slate-900/40 space-y-2">
+              <div key={acc._id} className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-white text-sm">{acc.emailAddress}</span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold uppercase">
-                    {acc.provider}
+                  <span className="font-bold text-sm text-adaptive text-white">{acc.emailAddress}</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 uppercase">
+                    {acc.provider} • {acc.isVerified ? 'verified' : 'unverified'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Daily Quota: {acc.emailsSentToday} / {acc.dailyQuota} sent today
+                  Sent today: {acc.emailsSentToday || 0} / {acc.dailyQuota || 50}
+                  {acc.lastSyncedAt ? ` • Last synced: ${new Date(acc.lastSyncedAt).toLocaleString()}` : ''}
                 </p>
               </div>
             ))}
@@ -160,119 +168,156 @@ export const EmailCenterPage: React.FC = () => {
         )}
       </div>
 
-      {/* Reply Intelligence Test Bench */}
-      <div className="p-6 rounded-2xl border border-blue-900/30 bg-blue-950/10 space-y-4">
-        <h3 className="text-sm font-bold text-blue-300 flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-blue-400" />
-          <span>Test AI Email Monitoring & Reply Classification</span>
+      {/* Synced Recruiter Feed */}
+      <div className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-3">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+          Classified Recruiter Communications ({messages.length})
         </h3>
-        <p className="text-xs text-slate-400">
-          Simulate an inbound recruiter response to verify that the Email Monitoring Agent automatically classifies intent, extracts interview calendar invites, and alerts you.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            value={simReplyType}
-            onChange={(e) => setSimReplyType(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-200"
-          >
-            <option value="interview">Simulate Interview Invitation Email</option>
-            <option value="assessment">Simulate Technical Assessment Link</option>
-            <option value="rejection">Simulate Polite Rejection Notice</option>
-          </select>
-
-          <button
-            onClick={handleSimulateReply}
-            disabled={simulating}
-            className="btn btn-sm btn-primary bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg gap-2 text-xs font-semibold"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${simulating ? 'animate-spin' : ''}`} />
-            <span>{simulating ? 'Processing Response...' : 'Simulate Inbound Message'}</span>
-          </button>
-        </div>
+        {messages.length === 0 ? (
+          <p className="text-xs text-slate-500">No recruiter emails classified yet. Click &quot;Sync Gmail Inbox&quot; after connecting Gmail.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {messages.map((m) => (
+              <div key={m._id} className="p-3.5 rounded-xl surface-subpanel bg-slate-950/60 border border-slate-800/80 text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-adaptive text-white">{m.title}</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 uppercase">
+                    {m.metadata?.classification}
+                  </span>
+                </div>
+                <p className="text-slate-400 text-[11px]">{m.message}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Connect Modal */}
-      {showConnectModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#0f1422] border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-bold text-base text-white">Connect SMTP Email Account</h3>
-              <button onClick={() => setShowConnectModal(false)} className="text-slate-400 hover:text-white">✕</button>
+      {/* Classifier & Reply Draft Tool */}
+      <div className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-4">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
+          <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+          <span>Recruiter Email Classifier & Reply Drafter</span>
+        </h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <input
+            type="text"
+            value={previewInput.senderEmail}
+            onChange={(e) => setPreviewInput({ ...previewInput, senderEmail: e.target.value })}
+            placeholder="Sender email"
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+          />
+          <input
+            type="text"
+            value={previewInput.subject}
+            onChange={(e) => setPreviewInput({ ...previewInput, subject: e.target.value })}
+            placeholder="Subject"
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+          />
+          <textarea
+            rows={3}
+            value={previewInput.body}
+            onChange={(e) => setPreviewInput({ ...previewInput, body: e.target.value })}
+            className="sm:col-span-2 p-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={handleClassifyPreview}
+          className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+        >
+          Analyze & Draft Reply
+        </button>
+
+        {previewResult && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-2">
+            <div className="p-3.5 rounded-xl surface-subpanel bg-slate-950 border border-slate-800 space-y-1">
+              <div className="font-semibold text-blue-400">
+                Classification: {previewResult.classification} ({previewResult.confidence}%)
+              </div>
+              {previewResult.extractedDetails?.meetingLink && (
+                <div className="text-emerald-400 font-mono truncate">
+                  Link: {previewResult.extractedDetails.meetingLink}
+                </div>
+              )}
+              {previewResult.extractedDetails?.interviewDates?.length > 0 && (
+                <div className="text-slate-300">
+                  Dates: {previewResult.extractedDetails.interviewDates.join(', ')}
+                </div>
+              )}
             </div>
 
+            {replyDraft && (
+              <div className="p-3.5 rounded-xl surface-subpanel bg-slate-950 border border-slate-800 space-y-1">
+                <div className="font-semibold text-emerald-400">Draft Reply ({replyDraft.subject})</div>
+                <p className="text-slate-300 whitespace-pre-wrap text-[11px]">{replyDraft.body}</p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Connect SMTP Modal */}
+      {showConnectModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="surface-panel bg-[#0f131d] border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="font-bold text-sm text-adaptive text-white">Verify & Connect SMTP Account</h3>
+              <button onClick={() => setShowConnectModal(false)} className="text-slate-400 hover:text-white">
+                ✕
+              </button>
+            </div>
             <form onSubmit={handleConnectSmtp} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-400 mb-1">Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={smtpForm.emailAddress}
-                  onChange={(e) => setSmtpForm({ ...smtpForm, emailAddress: e.target.value })}
-                  placeholder="your.name@company.com"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-200"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-400 mb-1">SMTP Host</label>
-                  <input
-                    type="text"
-                    required
-                    value={smtpForm.host}
-                    onChange={(e) => setSmtpForm({ ...smtpForm, host: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-200"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-400 mb-1">Port</label>
-                  <input
-                    type="number"
-                    required
-                    value={smtpForm.port}
-                    onChange={(e) => setSmtpForm({ ...smtpForm, port: parseInt(e.target.value, 10) })}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-200"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-slate-400 mb-1">Username</label>
+              <input
+                type="email"
+                required
+                value={smtpForm.emailAddress}
+                onChange={(e) => setSmtpForm({ ...smtpForm, emailAddress: e.target.value })}
+                placeholder="Email address"
+                className="w-full h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+              />
+              <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
                   required
-                  value={smtpForm.user}
-                  onChange={(e) => setSmtpForm({ ...smtpForm, user: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-200"
+                  value={smtpForm.host}
+                  onChange={(e) => setSmtpForm({ ...smtpForm, host: e.target.value })}
+                  placeholder="smtp.gmail.com"
+                  className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
                 />
-              </div>
-
-              <div>
-                <label className="block text-slate-400 mb-1">Password or App Password</label>
                 <input
-                  type="password"
+                  type="number"
                   required
-                  value={smtpForm.pass}
-                  onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value })}
-                  placeholder="App-specific password"
-                  className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-200"
+                  value={smtpForm.port}
+                  onChange={(e) => setSmtpForm({ ...smtpForm, port: parseInt(e.target.value, 10) })}
+                  className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
                 />
               </div>
-
-              <div className="pt-3 flex justify-end gap-2">
+              <input
+                type="text"
+                required
+                value={smtpForm.user}
+                onChange={(e) => setSmtpForm({ ...smtpForm, user: e.target.value })}
+                placeholder="SMTP username"
+                className="w-full h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+              />
+              <input
+                type="password"
+                required
+                value={smtpForm.pass}
+                onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value })}
+                placeholder="App password"
+                className="w-full h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-white"
+              />
+              <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowConnectModal(false)}
-                  className="btn btn-sm btn-ghost text-slate-400 rounded-lg"
+                  className="h-8 px-3 rounded-lg text-slate-400"
                 >
                   Cancel
                 </button>
-                <button
-                  type="submit"
-                  className="btn btn-sm btn-primary bg-blue-600 hover:bg-blue-700 text-white rounded-lg"
-                >
-                  Save & Authorize
+                <button type="submit" className="h-8 px-4 rounded-lg bg-blue-600 text-white font-semibold">
+                  Verify & Save
                 </button>
               </div>
             </form>
@@ -282,4 +327,3 @@ export const EmailCenterPage: React.FC = () => {
     </div>
   );
 };
-

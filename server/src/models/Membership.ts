@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IMembershipDocument extends Document {
   organizationId: Schema.Types.ObjectId;
@@ -25,4 +25,6 @@ const MembershipSchema = new Schema<IMembershipDocument>(
 
 MembershipSchema.index({ organizationId: 1, userId: 1 }, { unique: true });
 
-export const Membership = model<IMembershipDocument>('Membership', MembershipSchema);
+export const Membership =
+  (models.Membership as Model<IMembershipDocument>) ||
+  model<IMembershipDocument>('Membership', MembershipSchema);

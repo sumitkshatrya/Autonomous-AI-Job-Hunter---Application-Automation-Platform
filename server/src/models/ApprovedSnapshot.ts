@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IApprovedSnapshotDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -44,7 +44,6 @@ const ApprovedSnapshotSchema = new Schema<IApprovedSnapshotDocument>(
 
 ApprovedSnapshotSchema.index({ userId: 1, applicationId: 1 });
 
-export const ApprovedSnapshot = model<IApprovedSnapshotDocument>(
-  'ApprovedSnapshot',
-  ApprovedSnapshotSchema
-);
+export const ApprovedSnapshot =
+  (models.ApprovedSnapshot as Model<IApprovedSnapshotDocument>) ||
+  model<IApprovedSnapshotDocument>('ApprovedSnapshot', ApprovedSnapshotSchema);

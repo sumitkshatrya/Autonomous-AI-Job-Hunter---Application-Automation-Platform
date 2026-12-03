@@ -10,12 +10,13 @@ export const errorHandler = (
 ): void => {
   logger.error(`Unhandled error at ${req.method} ${req.originalUrl}:`, err);
 
-  if (err instanceof ZodError) {
+  const issues = Array.isArray(err?.issues) ? err.issues : Array.isArray(err?.errors) ? err.errors : null;
+  if (err instanceof ZodError || err?.name === 'ZodError' || (issues && typeof err?.format === 'function')) {
     res.status(400).json({
       success: false,
       message: 'Validation error',
-      errors: err.errors.map((e) => ({
-        path: e.path.join('.'),
+      errors: (issues || []).map((e: any) => ({
+        path: Array.isArray(e.path) ? e.path.join('.') : '',
         message: e.message,
       })),
     });

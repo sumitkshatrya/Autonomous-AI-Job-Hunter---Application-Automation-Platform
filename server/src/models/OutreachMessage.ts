@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { OutreachStatus } from '@autoapply/shared';
 
 export interface IOutreachMessageDocument extends Document {
@@ -53,7 +53,6 @@ const OutreachMessageSchema = new Schema<IOutreachMessageDocument>(
 
 OutreachMessageSchema.index({ userId: 1, recruiterId: 1, createdAt: -1 });
 
-export const OutreachMessage = model<IOutreachMessageDocument>(
-  'OutreachMessage',
-  OutreachMessageSchema
-);
+export const OutreachMessage =
+  (models.OutreachMessage as Model<IOutreachMessageDocument>) ||
+  model<IOutreachMessageDocument>('OutreachMessage', OutreachMessageSchema);

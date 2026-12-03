@@ -18,9 +18,6 @@ import {
   Phone,
   Mail,
   User,
-  Calendar,
-  Award,
-  Globe,
 } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -241,39 +238,6 @@ export const MyResumePage: React.FC = () => {
     setFormData((prev: any) => ({
       ...prev,
       skills: prev.skills.filter((_: any, i: number) => i !== skillIndex),
-    }));
-  };
-
-  // Projects Helpers
-  const handleAddProject = () => {
-    setFormData((prev: any) => ({
-      ...prev,
-      projects: [
-        {
-          name: '',
-          description: '',
-          role: 'Lead Developer',
-          liveUrl: '',
-          repoUrl: '',
-          technologiesUsed: [],
-        },
-        ...prev.projects,
-      ],
-    }));
-  };
-
-  const handleUpdateProject = (index: number, field: string, value: any) => {
-    setFormData((prev: any) => {
-      const copy = [...prev.projects];
-      copy[index] = { ...copy[index], [field]: value };
-      return { ...prev, projects: copy };
-    });
-  };
-
-  const handleRemoveProject = (index: number) => {
-    setFormData((prev: any) => ({
-      ...prev,
-      projects: prev.projects.filter((_: any, i: number) => i !== index),
     }));
   };
 

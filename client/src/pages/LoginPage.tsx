@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Zap, Mail, Lock, ArrowRight } from 'lucide-react';
+import { Zap, Mail, Lock, ArrowLeft } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuthStore } from '../store/useAuthStore';
 
@@ -27,58 +27,36 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handleDemoLogin = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      // Auto-register or login default demo candidate
-      const demoEmail = 'alex.chen@autoapply.ai';
-      const demoPass = 'Pass@AutoApply2026!';
-      try {
-        const res = await api.post('/auth/login', { email: demoEmail, password: demoPass });
-        setAuth(res.data.user, res.data.token);
-        navigate('/');
-      } catch {
-        const regRes = await api.post('/auth/register', {
-          fullName: 'Alex Chen',
-          email: demoEmail,
-          password: demoPass,
-        });
-        setAuth(regRes.data.user, regRes.data.token);
-        navigate('/');
-      }
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-[#0a0d14] flex flex-col justify-center items-center p-4">
+    <div className="min-h-screen app-shell bg-[#090b10] flex flex-col justify-center items-center p-4">
       <div className="w-full max-w-md space-y-6">
-        {/* Brand */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 shadow-xl shadow-blue-500/30 mb-2">
-            <Zap className="w-6 h-6 text-white" />
-          </div>
-          <h1 className="text-2xl font-black text-white tracking-tight">AutoApply AI</h1>
-          <p className="text-xs text-slate-400">Autonomous AI Job Hunter & Application Automation</p>
+        <div className="flex items-center justify-between">
+          <Link to="/welcome" className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-blue-400">
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Home</span>
+          </Link>
         </div>
 
-        {/* Card */}
-        <div className="p-5 sm:p-8 rounded-2xl sm:rounded-3xl border border-slate-800 bg-[#0d121f]/90 shadow-2xl backdrop-blur-xl space-y-5">
-          <h2 className="text-base font-bold text-white">Sign In to Your Workspace</h2>
+        <div className="text-center space-y-2">
+          <div className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 mb-1">
+            <Zap className="w-5 h-5 text-white" />
+          </div>
+          <h1 className="text-2xl font-bold text-adaptive text-white tracking-tight">AutoApply AI</h1>
+          <p className="text-xs text-slate-400">Sign in to your autonomous career workspace</p>
+        </div>
+
+        <div className="p-6 sm:p-8 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-5">
+          <h2 className="text-base font-bold text-adaptive text-white">Sign In</h2>
 
           {error && (
-            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-800 text-rose-300 text-xs">
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs">
               {error}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4 text-xs">
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Email Address</label>
+              <label className="block text-slate-400 mb-1.5 font-medium">Email Address</label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -86,14 +64,14 @@ export const LoginPage: React.FC = () => {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full pl-9 pr-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500"
+                  placeholder="you@domain.com"
+                  className="w-full pl-9 pr-4 py-2.5 surface-subpanel bg-slate-950 border border-slate-800 rounded-xl text-adaptive text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-slate-400 mb-1 font-semibold">Password</label>
+              <label className="block text-slate-400 mb-1.5 font-medium">Password</label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -102,7 +80,7 @@ export const LoginPage: React.FC = () => {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••••••"
-                  className="w-full pl-9 pr-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500"
+                  className="w-full pl-9 pr-4 py-2.5 surface-subpanel bg-slate-950 border border-slate-800 rounded-xl text-adaptive text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500"
                 />
               </div>
             </div>
@@ -110,29 +88,17 @@ export const LoginPage: React.FC = () => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full btn btn-primary bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold h-10 text-xs shadow-lg shadow-blue-600/30"
+              className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors disabled:opacity-60"
             >
-              <span>{loading ? 'Authenticating...' : 'Sign In'}</span>
+              {loading ? 'Authenticating...' : 'Sign In'}
             </button>
           </form>
 
-          {/* Quick Demo Login */}
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              disabled={loading}
-              className="w-full btn btn-outline border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white rounded-xl text-xs h-10 flex items-center justify-center gap-2"
-            >
-              <span>⚡ One-Click Instant Demo Login</span>
-            </button>
-          </div>
-
-          <div className="text-center pt-2">
+          <div className="text-center pt-1">
             <p className="text-xs text-slate-500">
-              Don't have an account?{' '}
+              Don&apos;t have an account?{' '}
               <Link to="/register" className="text-blue-400 hover:underline font-semibold">
-                Sign up
+                Create account
               </Link>
             </p>
           </div>
@@ -141,4 +107,3 @@ export const LoginPage: React.FC = () => {
     </div>
   );
 };
-

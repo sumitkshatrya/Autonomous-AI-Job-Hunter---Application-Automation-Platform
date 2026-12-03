@@ -88,6 +88,7 @@ export class GoogleOAuthService {
         accessTokenEncrypted,
         ...(refreshTokenEncrypted ? { refreshTokenEncrypted } : {}),
         tokenExpiresAt,
+        isVerified: true,
         isActive: true,
         isPrimary: true,
       },

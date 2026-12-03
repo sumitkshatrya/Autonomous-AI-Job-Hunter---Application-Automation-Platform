@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IResumeDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -35,4 +35,6 @@ const ResumeSchema = new Schema<IResumeDocument>(
 
 ResumeSchema.index({ userId: 1, isPrimary: 1 });
 
-export const Resume = model<IResumeDocument>('Resume', ResumeSchema);
+export const Resume =
+  (models.Resume as Model<IResumeDocument>) ||
+  model<IResumeDocument>('Resume', ResumeSchema);

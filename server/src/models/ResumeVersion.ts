@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IResumeVersionDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -15,6 +15,12 @@ export interface IResumeVersionDocument extends Document {
   }>;
   formattedMarkdownContent: string;
   formattedPdfStorageKey?: string;
+  formattedDocxStorageKey?: string;
+  atsScore?: number;
+  matchedKeywords?: string[];
+  missingKeywords?: string[];
+  qualityScore?: number;
+  qualityFeedback?: string[];
   changesSummary: string[];
   isFactuallyAccurate: boolean;
   createdAt: Date;
@@ -39,6 +45,12 @@ const ResumeVersionSchema = new Schema<IResumeVersionDocument>(
     ],
     formattedMarkdownContent: { type: String, required: true },
     formattedPdfStorageKey: { type: String },
+    formattedDocxStorageKey: { type: String },
+    atsScore: { type: Number },
+    matchedKeywords: [{ type: String }],
+    missingKeywords: [{ type: String }],
+    qualityScore: { type: Number },
+    qualityFeedback: [{ type: String }],
     changesSummary: [{ type: String }],
     isFactuallyAccurate: { type: Boolean, default: true },
   },
@@ -49,4 +61,6 @@ const ResumeVersionSchema = new Schema<IResumeVersionDocument>(
 
 ResumeVersionSchema.index({ userId: 1, jobId: 1 });
 
-export const ResumeVersion = model<IResumeVersionDocument>('ResumeVersion', ResumeVersionSchema);
+export const ResumeVersion =
+  (models.ResumeVersion as Model<IResumeVersionDocument>) ||
+  model<IResumeVersionDocument>('ResumeVersion', ResumeVersionSchema);

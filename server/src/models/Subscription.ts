@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { SubscriptionTier } from '@autoapply/shared';
 
 export interface ISubscriptionDocument extends Document {
@@ -61,4 +61,6 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
 
 SubscriptionSchema.index({ userId: 1, status: 1 });
 
-export const Subscription = model<ISubscriptionDocument>('Subscription', SubscriptionSchema);
+export const Subscription =
+  (models.Subscription as Model<ISubscriptionDocument>) ||
+  model<ISubscriptionDocument>('Subscription', SubscriptionSchema);

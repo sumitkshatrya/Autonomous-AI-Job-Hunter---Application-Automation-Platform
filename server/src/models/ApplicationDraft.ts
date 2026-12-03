@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IApplicationDraftDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -27,7 +27,6 @@ const ApplicationDraftSchema = new Schema<IApplicationDraftDocument>(
 
 ApplicationDraftSchema.index({ userId: 1, jobId: 1 });
 
-export const ApplicationDraft = model<IApplicationDraftDocument>(
-  'ApplicationDraft',
-  ApplicationDraftSchema
-);
+export const ApplicationDraft =
+  (models.ApplicationDraft as Model<IApplicationDraftDocument>) ||
+  model<IApplicationDraftDocument>('ApplicationDraft', ApplicationDraftSchema);

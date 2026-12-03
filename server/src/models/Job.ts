@@ -1,9 +1,11 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import {
   JobSource,
   WorkplaceType,
   EmploymentType,
   ExperienceLevel,
+  ListingStatus,
+  SubmissionMethod,
   JOB_SOURCES,
 } from '@autoapply/shared';
 
@@ -18,6 +20,7 @@ export interface IJobDocument extends Document {
   workplaceType: WorkplaceType;
   employmentType: EmploymentType;
   experienceLevel: ExperienceLevel;
+  experienceRequirement?: string;
   salaryMin?: number;
   salaryMax?: number;
   salaryCurrency?: string;
@@ -26,6 +29,7 @@ export interface IJobDocument extends Document {
   skillsRequired: string[];
   benefits: string[];
   applicationUrl: string;
+  applicationMethod: SubmissionMethod | 'external_redirect';
   companyLinkedinUrl?: string;
   companyWebsite?: string;
   companyPhone?: string;
@@ -33,8 +37,12 @@ export interface IJobDocument extends Document {
   contactEmail?: string;
   duplicateHash: string;
   isExpired: boolean;
+  listingStatus: ListingStatus;
+  postingDate?: Date;
   discoveredAt: Date;
+  lastVerifiedAt: Date;
   expiresAt?: Date;
+  verificationHttpStatus?: number;
   rawData?: Record<string, any>;
   embedding?: number[];
   createdAt: Date;
@@ -73,14 +81,30 @@ const JobSchema = new Schema<IJobDocument>(
       default: 'mid',
       index: true,
     },
+    experienceRequirement: { type: String },
     salaryMin: { type: Number },
     salaryMax: { type: Number },
-    salaryCurrency: { type: String, default: 'USD' },
+    salaryCurrency: { type: String },
     description: { type: String, required: true },
     requirements: [{ type: String }],
     skillsRequired: [{ type: String, index: true }],
     benefits: [{ type: String }],
     applicationUrl: { type: String, required: true },
+    applicationMethod: {
+      type: String,
+      enum: [
+        'greenhouse_api',
+        'lever_api',
+        'ashby_api',
+        'workable_api',
+        'ats_official',
+        'playwright_browser',
+        'browser_automation',
+        'manual_handoff',
+        'external_redirect',
+      ],
+      default: 'playwright_browser',
+    },
     companyLinkedinUrl: { type: String },
     companyWebsite: { type: String },
     companyPhone: { type: String },
@@ -88,8 +112,17 @@ const JobSchema = new Schema<IJobDocument>(
     contactEmail: { type: String },
     duplicateHash: { type: String, required: true, unique: true },
     isExpired: { type: Boolean, default: false, index: true },
+    listingStatus: {
+      type: String,
+      enum: ['active', 'expired', 'unverified'],
+      default: 'active',
+      index: true,
+    },
+    postingDate: { type: Date },
     discoveredAt: { type: Date, default: Date.now, index: true },
+    lastVerifiedAt: { type: Date, default: Date.now, index: true },
     expiresAt: { type: Date },
+    verificationHttpStatus: { type: Number },
     rawData: { type: Schema.Types.Mixed },
     embedding: [{ type: Number }],
   },
@@ -99,6 +132,9 @@ const JobSchema = new Schema<IJobDocument>(
 );
 
 JobSchema.index({ source: 1, sourceId: 1 }, { unique: true });
-JobSchema.index({ isExpired: 1, discoveredAt: -1 });
+JobSchema.index({ isExpired: 1, listingStatus: 1, discoveredAt: -1 });
+JobSchema.index({ company: 'text', title: 'text', skillsRequired: 'text' });
 
-export const Job = model<IJobDocument>('Job', JobSchema);
+export const Job =
+  (models.Job as Model<IJobDocument>) ||
+  model<IJobDocument>('Job', JobSchema);

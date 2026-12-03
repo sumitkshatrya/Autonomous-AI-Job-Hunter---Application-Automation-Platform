@@ -52,9 +52,13 @@ async function bootstrap() {
 
   const shutdown = async () => {
     logger.info('Shutting down API server gracefully...');
+    const { AutonomousHunterService } = await import('./services/AutonomousHunterService');
+    const { QueueService } = await import('./services/QueueService');
+    AutonomousHunterService.getInstance().stopAutopilotLoop();
+    await QueueService.getInstance().shutdown();
     server.close(async () => {
       await mongoose.disconnect();
-      logger.info('Closed DB connections and HTTP server.');
+      logger.info('Closed DB connections, queues, and HTTP server.');
       process.exit(0);
     });
   };

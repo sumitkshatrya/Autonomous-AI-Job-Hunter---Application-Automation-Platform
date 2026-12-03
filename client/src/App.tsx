@@ -3,8 +3,10 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { useAuthStore } from './store/useAuthStore';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
+import { LandingPage } from './pages/LandingPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { DiscoverJobsPage } from './pages/DiscoverJobsPage';
+import { JobDetailsPage } from './pages/JobDetailsPage';
 import { RecommendationsPage } from './pages/RecommendationsPage';
 import { MyResumePage } from './pages/MyResumePage';
 import { ResumeBuilderPage } from './pages/ResumeBuilderPage';
@@ -27,54 +29,56 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = React.useState(false);
 
-  // Close mobile sidebar on page navigation
   useEffect(() => {
     setIsMobileMenuOpen(false);
   }, [location.pathname]);
 
   const getPageInfo = () => {
+    if (location.pathname.startsWith('/jobs/')) {
+      return { title: 'Job Details', subtitle: 'Verified listing metadata, availability, and match details' };
+    }
     switch (location.pathname) {
       case '/':
-        return { title: 'Autonomous Pipeline Overview', subtitle: 'Live system metrics and background activity feed' };
+        return { title: 'Career Pipeline Overview', subtitle: 'Real-time database telemetry, funnel, and worker health' };
       case '/jobs':
-        return { title: 'Discover Jobs', subtitle: 'Worldwide engineering listings across connected platforms' };
+        return { title: 'Discover Jobs', subtitle: 'Verified roles across official ATS boards and permitted feeds' };
       case '/recommendations':
-        return { title: 'AI Recommendations', subtitle: 'Ranked by vector semantic fit and configurable scoring' };
+        return { title: 'AI Job Recommendations', subtitle: 'Explainable scoring grounded in your verified profile' };
       case '/resume':
-        return { title: 'My Resume & Profile', subtitle: 'Immutable original documents & verified facts anchor' };
+        return { title: 'Resume Intelligence', subtitle: 'PDF/DOCX parsing and verified candidate facts' };
       case '/resume-builder':
-        return { title: 'AI Resume Builder', subtitle: 'Tailored resume versions customized per target posting' };
+        return { title: 'Resume Builder', subtitle: 'ATS keyword analysis with truthful PDF and DOCX export' };
       case '/applications':
-        return { title: 'Applications Tracker', subtitle: 'Autonomous submission states and official confirmation receipts' };
+        return { title: 'Application Tracker', subtitle: 'Verified submissions, execution logs, and manual handoffs' };
       case '/outreach':
-        return { title: 'Recruiter Outreach Agent', subtitle: 'Public contact discovery with 1-to-1 personalized emails' };
+        return { title: 'Recruiter Outreach', subtitle: 'Verified contacts and compliant 1-to-1 communication' };
       case '/email':
-        return { title: 'Email Center', subtitle: 'Authorized mailbox access and reply classification' };
+        return { title: 'Email Center', subtitle: 'Gmail OAuth synchronization, SMTP verification, and reply intelligence' };
       case '/whatsapp':
-        return { title: 'WhatsApp Center', subtitle: 'Meta Business Cloud API messaging and interview alerts' };
+        return { title: 'WhatsApp Center', subtitle: 'Verified Meta WhatsApp Business Cloud API alerts' };
       case '/interviews':
-        return { title: 'Interview Tracker', subtitle: 'Scheduled interviews detected automatically from replies' };
+        return { title: 'Interview Tracker', subtitle: 'Extracted interview schedules, meeting links, and stages' };
       case '/analytics':
-        return { title: 'Analytics & Reporting', subtitle: 'Quantitative funnel metrics and daily performance reports' };
+        return { title: 'Analytics & Career Intelligence', subtitle: 'Source performance, conversion rates, and AI insights' };
       case '/settings':
-        return { title: 'Automation Settings', subtitle: 'Thresholds, daily limits, and weighted scoring matrix' };
+        return { title: 'Automation Control Center', subtitle: 'Autopilot controls, daily limits, sources, and working hours' };
       case '/integrations':
-        return { title: 'Integrations & Connectors', subtitle: 'Status of official APIs and job aggregators' };
+        return { title: 'Integrations & Connectors', subtitle: 'Live authentication and connector health verification' };
       case '/billing':
-        return { title: 'Billing & Quotas', subtitle: 'Subscription limits and background worker capacity' };
+        return { title: 'Billing & Quotas', subtitle: 'Plan tiers, usage quotas, and worker capacity' };
       case '/profile':
-        return { title: 'Candidate Profile Facts', subtitle: 'Candidate preferences and work authorization' };
+        return { title: 'Profile & Settings', subtitle: 'Verified candidate facts, preferences, and work authorization' };
       case '/admin':
-        return { title: 'System Administration', subtitle: '12-queue health monitor and multi-tenant audit logs' };
+        return { title: 'Admin Dashboard', subtitle: 'Queue metrics, connector health, and audit logs' };
       default:
-        return { title: 'AutoApply AI', subtitle: 'Autonomous AI Job Hunter' };
+        return { title: 'AutoApply AI', subtitle: 'Autonomous Career Agent Platform' };
     }
   };
 
   const { title, subtitle } = getPageInfo();
 
   return (
-    <div className="flex min-h-screen bg-[#0a0d14] relative overflow-x-hidden">
+    <div className="flex min-h-screen app-shell bg-[#090b10] relative overflow-x-hidden">
       <Sidebar isOpen={isMobileMenuOpen} onClose={() => setIsMobileMenuOpen(false)} />
       <div className="flex-1 flex flex-col min-w-0 w-full overflow-hidden">
         <Navbar
@@ -93,7 +97,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-[#0a0d14] flex items-center justify-center text-slate-500 text-xs">
+      <div className="min-h-screen app-shell bg-[#090b10] flex items-center justify-center text-slate-500 text-xs">
         Initializing workspace...
       </div>
     );
@@ -106,6 +110,28 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   return <AppLayout>{children}</AppLayout>;
 };
 
+const RootEntry: React.FC = () => {
+  const { isAuthenticated, isLoading } = useAuthStore();
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen app-shell bg-[#090b10] flex items-center justify-center text-slate-500 text-xs">
+        Loading AutoApply AI...
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LandingPage />;
+  }
+
+  return (
+    <AppLayout>
+      <OverviewPage />
+    </AppLayout>
+  );
+};
+
 export const App: React.FC = () => {
   const { checkAuth } = useAuthStore();
 
@@ -116,13 +142,23 @@ export const App: React.FC = () => {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/welcome" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
-        <Route path="/onboarding" element={<OnboardingWizardPage />} />
+        <Route
+          path="/onboarding"
+          element={
+            useAuthStore.getState().isAuthenticated || localStorage.getItem('autoapply_token') ? (
+              <OnboardingWizardPage />
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
+        />
 
-        {/* Dashboard Pages */}
-        <Route path="/" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
+        <Route path="/" element={<RootEntry />} />
         <Route path="/jobs" element={<ProtectedRoute><DiscoverJobsPage /></ProtectedRoute>} />
+        <Route path="/jobs/:id" element={<ProtectedRoute><JobDetailsPage /></ProtectedRoute>} />
         <Route path="/recommendations" element={<ProtectedRoute><RecommendationsPage /></ProtectedRoute>} />
         <Route path="/resume" element={<ProtectedRoute><MyResumePage /></ProtectedRoute>} />
         <Route path="/resume-builder" element={<ProtectedRoute><ResumeBuilderPage /></ProtectedRoute>} />
@@ -145,4 +181,3 @@ export const App: React.FC = () => {
 };
 
 export default App;
-

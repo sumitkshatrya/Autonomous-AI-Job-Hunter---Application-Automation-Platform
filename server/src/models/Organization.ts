@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IOrganizationDocument extends Document {
   name: string;
@@ -25,4 +25,6 @@ const OrganizationSchema = new Schema<IOrganizationDocument>(
   }
 );
 
-export const Organization = model<IOrganizationDocument>('Organization', OrganizationSchema);
+export const Organization =
+  (models.Organization as Model<IOrganizationDocument>) ||
+  model<IOrganizationDocument>('Organization', OrganizationSchema);

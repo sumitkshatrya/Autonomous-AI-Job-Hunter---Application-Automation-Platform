@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Users, Mail, Send, ShieldCheck, ExternalLink, RefreshCw, CheckCircle2, UserPlus } from 'lucide-react';
+import { Mail, ShieldCheck, ExternalLink, RefreshCw, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 
 export const RecruiterOutreachPage: React.FC = () => {

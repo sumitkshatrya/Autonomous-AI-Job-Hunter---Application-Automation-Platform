@@ -102,6 +102,13 @@ export const ScoringWeightsSchema = z.object({
   keywords: z.number().min(0).max(100),
 });
 
+export const WorkingHoursSchema = z.object({
+  enabled: z.boolean().default(false),
+  startHour: z.number().min(0).max(23).default(8),
+  endHour: z.number().min(0).max(23).default(22),
+  timezone: z.string().default('UTC'),
+});
+
 export const AutomationSettingsSchema = z.object({
   enabled: z.boolean().default(true),
   discoveryFrequencyHours: z.number().min(1).max(72).default(1),
@@ -118,10 +125,12 @@ export const AutomationSettingsSchema = z.object({
     keywords: 5,
   }),
   allowedWorkplaceTypes: z.array(z.enum(['remote', 'hybrid', 'onsite', 'any'])).default(['remote', 'hybrid']),
+  approvedSources: z.array(z.string()).optional(),
+  workingHours: WorkingHoursSchema.optional(),
   sendRecruiterOutreach: z.boolean().default(true),
   sendWhatsAppAlerts: z.boolean().default(true),
   sendEmailAlerts: z.boolean().default(true),
-  notificationEmail: z.string().optional(),
+  notificationEmail: z.string().email().optional().or(z.literal('')),
   requireApprovalBeforeSubmit: z.boolean().default(false),
 });
 

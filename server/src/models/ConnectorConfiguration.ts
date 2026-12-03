@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { JobSource, JOB_SOURCES } from '@autoapply/shared';
 
 export interface IConnectorConfigurationDocument extends Document {
@@ -47,7 +47,6 @@ const ConnectorConfigurationSchema = new Schema<IConnectorConfigurationDocument>
   }
 );
 
-export const ConnectorConfiguration = model<IConnectorConfigurationDocument>(
-  'ConnectorConfiguration',
-  ConnectorConfigurationSchema
-);
+export const ConnectorConfiguration =
+  (models.ConnectorConfiguration as Model<IConnectorConfigurationDocument>) ||
+  model<IConnectorConfigurationDocument>('ConnectorConfiguration', ConnectorConfigurationSchema);

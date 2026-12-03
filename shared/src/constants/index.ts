@@ -14,14 +14,18 @@ export const DEFAULT_STRONG_MATCH_THRESHOLD = 85;
 
 export const QUEUE_NAMES: Record<string, QueueName> = {
   JOB_DISCOVERY: 'job-discovery',
+  JOB_VERIFICATION: 'job-verification',
   RESUME_PROCESSING: 'resume-processing',
   JOB_MATCHING: 'job-matching',
+  COVER_LETTER_GENERATION: 'cover-letter-generation',
+  APPLICATION_PREPARATION: 'application-preparation',
   APPLICATION_GENERATION: 'application-generation',
   APPLICATION_SUBMISSION: 'application-submission',
   RECRUITER_DISCOVERY: 'recruiter-discovery',
   EMAIL_OUTREACH: 'email-outreach',
   WHATSAPP_OUTREACH: 'whatsapp-outreach',
   EMAIL_MONITORING: 'email-monitoring',
+  INTERVIEW_DETECTION: 'interview-detection',
   APPLICATION_TRACKING: 'application-tracking',
   NOTIFICATIONS: 'notifications',
   ANALYTICS: 'analytics',
@@ -33,6 +37,7 @@ export const APPLICATION_STATUSES = [
   'submitting',
   'applied',
   'failed',
+  'manual_handoff',
   'under_review',
   'interview',
   'rejected',
@@ -43,6 +48,8 @@ export const APPLICATION_STATUSES = [
 export const JOB_SOURCES = [
   'greenhouse',
   'lever',
+  'ashby',
+  'workable',
   'remotive',
   'linkedin',
   'wellfound',
@@ -67,3 +74,32 @@ export const JOB_SOURCES = [
   'manual',
   'licensed_api',
 ] as const;
+
+export const DEFAULT_ONBOARDING_SUGGESTIONS = {
+  jobRoles: [
+    'MERN Stack Developer',
+    'Full Stack Developer',
+    'Frontend Developer',
+    'React Developer',
+    'Backend Developer',
+    'Node.js Developer',
+    'AI Full Stack Developer',
+  ],
+  experienceLevels: ['Internship', 'Fresher', 'Entry-level', 'Junior', '0-3 years'],
+  locations: ['Remote Worldwide', 'Remote Anywhere', 'India', 'Delhi NCR', 'Bengaluru'],
+  skills: [
+    'React.js',
+    'JavaScript',
+    'HTML',
+    'CSS',
+    'Tailwind CSS',
+    'Node.js',
+    'Express.js',
+    'MongoDB',
+    'REST APIs',
+    'MySQL',
+    'Java',
+    'Git',
+    'GitHub',
+  ],
+} as const;

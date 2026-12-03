@@ -1,12 +1,17 @@
 import { Request, Response } from 'express';
 import { Job } from '../models/Job';
+import { AutomationSettings } from '../models/AutomationSettings';
+import { BackgroundTask } from '../models/BackgroundTask';
+import { Application } from '../models/Application';
 import { JobDiscoveryService } from '../services/JobDiscoveryService';
 import { AutonomousHunterService } from '../services/AutonomousHunterService';
-import { JobQuerySchema } from '@autoapply/shared';
+import { QueueService } from '../services/QueueService';
+import { JobQuerySchema, QUEUE_NAMES } from '@autoapply/shared';
 import { AuthenticatedRequest } from '../middleware/auth';
 
 const discoveryService = new JobDiscoveryService();
 const autopilotService = AutonomousHunterService.getInstance();
+const queueService = QueueService.getInstance();
 
 export class JobsController {
   public static async listJobs(req: Request, res: Response): Promise<void> {
@@ -62,44 +67,118 @@ export class JobsController {
     res.json({ success: true, job });
   }
 
-  public static async triggerDiscovery(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const result = await discoveryService.discoverAllJobs();
+  public static async verifyJob(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const job = await Job.findById(req.params.id);
+    if (!job) {
+      res.status(404).json({ success: false, message: 'Job not found' });
+      return;
+    }
+
+    const result = await discoveryService.verifyJobListing(job);
     res.json({
       success: true,
-      message: `Job discovery completed successfully. Discovered: ${result.totalDiscovered}, New: ${result.totalNew}`,
+      verification: result,
+      job,
+    });
+  }
+
+  public static async triggerDiscovery(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const settings = req.userId ? await AutomationSettings.findOne({ userId: req.userId }) : null;
+    const approved = settings?.approvedSources?.length ? (settings.approvedSources as any) : undefined;
+    const result = await discoveryService.discoverAllJobs(approved);
+    res.json({
+      success: true,
+      message: `Job discovery completed. Discovered: ${result.totalDiscovered}, New: ${result.totalNew}`,
       ...result,
     });
   }
 
-  public static async getAutopilotStatus(_req: Request, res: Response): Promise<void> {
-    const status = autopilotService.getStatus();
+  public static async getAutopilotStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const engineStatus = autopilotService.getStatus();
+    const [settings, queueBackend, pendingHandoffs, failedTasks, activeWorkers] = await Promise.all([
+      req.userId ? AutomationSettings.findOne({ userId: req.userId }) : null,
+      queueService.getBackendHealth(),
+      req.userId ? Application.countDocuments({ userId: req.userId, status: 'manual_handoff' }) : 0,
+      BackgroundTask.find({ status: { $in: ['failed', 'dead_letter'] } })
+        .sort({ updatedAt: -1 })
+        .limit(10),
+      BackgroundTask.countDocuments({ status: 'processing' }),
+    ]);
+
     res.json({
       success: true,
-      autopilot: status,
+      autopilot: {
+        ...engineStatus,
+        userEnabled: settings?.enabled ?? false,
+        lastUserRunAt: settings?.lastAutonomousRunAt || engineStatus.lastRunAt,
+        pendingManualHandoffs: pendingHandoffs,
+        activeBackgroundTasks: activeWorkers,
+      },
+      workerHealth: {
+        ...queueBackend,
+        activeTasks: activeWorkers,
+        failedAlerts: failedTasks,
+      },
     });
   }
 
-  public static async triggerAutopilotCycle(_req: Request, res: Response): Promise<void> {
-    // Run cycle asynchronously in background so client gets an immediate response
-    autopilotService.executeAutonomousCycle().catch(() => {});
+  public static async triggerAutopilotCycle(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const userId = req.userId!;
+    await queueService.addJob(
+      QUEUE_NAMES.JOB_DISCOVERY,
+      'manual-autopilot-cycle',
+      { userId },
+      { userId, jobId: `autopilot:${userId}:${Math.floor(Date.now() / 60000)}` }
+    );
+
+    // Execute user-scoped autonomous cycle asynchronously
+    autopilotService.executeAutonomousCycle(userId).catch(() => {});
+
     res.json({
       success: true,
-      message: 'Zero-Click Autonomous Job Discovery & Application cycle initiated in the background.',
+      message: 'Autonomous job discovery, matching, and application cycle initiated for your account.',
     });
   }
 
-  public static async toggleAutopilot(req: Request, res: Response): Promise<void> {
-    const { enabled } = req.body;
-    if (enabled) {
+  public static async toggleAutopilot(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const enabled = Boolean(req.body?.enabled);
+
+    const settings = await AutomationSettings.findOneAndUpdate(
+      { userId: req.userId },
+      { $set: { enabled } },
+      { upsert: true, new: true }
+    );
+
+    if (enabled && !autopilotService.getStatus().isRunning) {
       autopilotService.startAutopilotLoop();
-    } else {
+    }
+
+    res.json({
+      success: true,
+      message: `Autopilot ${enabled ? 'enabled' : 'paused'} for your account.`,
+      autopilot: {
+        ...autopilotService.getStatus(),
+        userEnabled: settings.enabled,
+      },
+    });
+  }
+
+  public static async stopAllTasks(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const userId = req.userId!;
+    await AutomationSettings.findOneAndUpdate(
+      { userId },
+      { $set: { enabled: false } },
+      { upsert: true }
+    );
+    const canceledCount = await queueService.cancelUserPendingTasks(userId);
+    if (req.user?.role === 'admin') {
       autopilotService.stopAutopilotLoop();
     }
 
     res.json({
       success: true,
-      message: `Autopilot background engine ${enabled ? 'started' : 'paused'} successfully.`,
-      autopilot: autopilotService.getStatus(),
+      message: `Autopilot stopped and ${canceledCount} pending background task(s) canceled.`,
+      canceledCount,
     });
   }
 }

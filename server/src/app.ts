@@ -1,6 +1,7 @@
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import mongoose from 'mongoose';
 import path from 'path';
 import fs from 'fs';
 import { config } from './config';
@@ -11,39 +12,49 @@ import routes from './routes';
 export const createApp = (): Application => {
   const app = express();
 
+  app.set('trust proxy', 1);
+
   // Security Middleware
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy: config.env === 'production' ? undefined : false,
       crossOriginEmbedderPolicy: false,
+      hsts: config.env === 'production',
     })
   );
 
-  // Flexible Production CORS Configuration
+  // Strict CORS Allowlist Configuration
   const allowedOrigins = (config.corsOrigin || 'http://localhost:3000')
     .split(',')
-    .map((o) => o.trim())
+    .map((o) => o.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
   app.use(
     cors({
       origin: (origin, callback) => {
+        // Allow non-browser / same-origin server-to-server requests without Origin header
         if (!origin) return callback(null, true);
-        if (
-          config.env !== 'production' ||
-          allowedOrigins.includes('*') ||
-          allowedOrigins.includes(origin) ||
-          origin.includes('localhost') ||
-          origin.includes('127.0.0.1')
-        ) {
+        const normalizedOrigin = origin.replace(/\/+$/, '');
+
+        if (config.env !== 'production') {
+          if (
+            allowedOrigins.includes('*') ||
+            allowedOrigins.includes(normalizedOrigin) ||
+            /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
+          ) {
+            return callback(null, true);
+          }
+        }
+
+        if (allowedOrigins.includes(normalizedOrigin)) {
           return callback(null, true);
         }
-        if (allowedOrigins.some((ao) => origin.startsWith(ao))) {
-          return callback(null, true);
-        }
-        return callback(null, true); // Permissive fallback for seamless live deployment
+
+        return callback(new Error(`CORS policy: origin ${origin} is not allowlisted`));
       },
       credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Idempotency-Key'],
     })
   );
 
@@ -54,24 +65,36 @@ export const createApp = (): Application => {
   // General Rate Limiter
   app.use('/api', apiRateLimiter);
 
-  // Health Check
-  app.get('/health', (_req: Request, res: Response) => {
-    res.json({
-      status: 'healthy',
+  // Health Check with real dependency state
+  const buildHealthPayload = () => {
+    const dbStateMap: Record<number, string> = {
+      0: 'disconnected',
+      1: 'connected',
+      2: 'connecting',
+      3: 'disconnecting',
+    };
+    const dbState = dbStateMap[mongoose.connection.readyState] || 'unknown';
+    return {
+      status: dbState === 'connected' ? 'healthy' : 'degraded',
+      version: '2.0.0',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       service: 'AutoApply AI Backend API',
       environment: config.env,
-    });
+      dependencies: {
+        mongodb: dbState,
+      },
+    };
+  };
+
+  app.get('/health', (_req: Request, res: Response) => {
+    const payload = buildHealthPayload();
+    res.status(payload.status === 'healthy' ? 200 : 503).json(payload);
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      status: 'healthy',
-      version: '1.0.0',
-      timestamp: new Date().toISOString(),
-      environment: config.env,
-    });
+    const payload = buildHealthPayload();
+    res.status(payload.status === 'healthy' ? 200 : 503).json(payload);
   });
 
   // REST API Routes

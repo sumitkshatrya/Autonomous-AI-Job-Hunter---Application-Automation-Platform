@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  UserCheck,
   Save,
   CheckCircle2,
   ShieldCheck,
@@ -16,7 +15,6 @@ import {
   Building,
   Globe,
   User,
-  AlertCircle
 } from 'lucide-react';
 import { api } from '../lib/api';
 
@@ -25,27 +23,27 @@ export const ProfilePage: React.FC = () => {
     fullName: '',
     email: '',
     phone: '',
-    country: 'United States',
-    currentLocation: 'San Francisco, CA',
-    headline: 'Senior Full Stack & AI Systems Engineer',
-    yearsOfExperience: 5,
+    country: '',
+    currentLocation: '',
+    headline: '',
+    yearsOfExperience: 0,
     skills: [],
     education: [],
     workHistory: [],
     projects: [],
     preferences: {
-      desiredJobTitles: ['Senior Full Stack Engineer', 'Software Engineer', 'Backend AI Engineer'],
-      desiredCountries: ['United States', 'Worldwide', 'Canada', 'India'],
+      desiredJobTitles: [],
+      desiredCountries: [],
       workplaceType: 'remote',
-      minSalary: 120000,
-      maxSalary: 160000,
+      minSalary: 0,
+      maxSalary: 0,
       currency: 'USD',
       employmentTypes: ['full_time'],
-      noticePeriodDays: 30,
-      workAuthorization: ['Authorized to work for any employer', 'US Citizen'],
-      preferredIndustries: ['SaaS', 'AI / Machine Learning', 'FinTech', 'Cloud Infrastructure'],
+      noticePeriodDays: 0,
+      workAuthorization: [],
+      preferredIndustries: [],
     },
-    isVerified: true,
+    isVerified: false,
   });
 
   const [activeTab, setActiveTab] = useState<'personal' | 'experience' | 'education' | 'skills' | 'projects' | 'preferences'>('personal');
@@ -101,7 +99,7 @@ export const ProfilePage: React.FC = () => {
       endDate: 'Present',
       current: true,
       description: '',
-      achievements: ['Delivered core project milestones and improved software quality.'],
+      achievements: [],
       technologiesUsed: [],
     };
     setProfile({

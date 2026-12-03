@@ -3,23 +3,46 @@
   "version": "1.0.0",
   "description": "AutoApply AI Backend REST API Server",
   "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./services": {
+      "types": "./dist/services/index.d.ts",
+      "default": "./dist/services/index.js"
+    },
+    "./models": {
+      "types": "./dist/models/index.d.ts",
+      "default": "./dist/models/index.js"
+    },
+    "./dist/services": {
+      "types": "./dist/services/index.d.ts",
+      "default": "./dist/services/index.js"
+    },
+    "./dist/models": {
+      "types": "./dist/models/index.d.ts",
+      "default": "./dist/models/index.js"
+    }
+  },
   "scripts": {
-    "build": "node --max-old-space-size=4096 ../node_modules/typescript/bin/tsc",
+    "build": "node ../node_modules/typescript/bin/tsc",
     "start": "node dist/index.js",
     "dev": "node --max-old-space-size=1024 ../node_modules/tsx/dist/cli.mjs watch --exclude \"**/node_modules/**\" src/index.ts",
     "test": "node ../node_modules/vitest/vitest.mjs run"
   },
   "dependencies": {
     "@autoapply/shared": "*",
+    "@types/pdfkit": "^0.17.7",
     "axios": "^1.7.9",
     "bcryptjs": "^2.4.3",
+    "bullmq": "^6.7.11",
     "cors": "^2.8.5",
+    "docx": "^9.16.2",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "google-auth-library": "^9.15.1",
     "googleapis": "^144.0.0",
     "helmet": "^8.0.0",
+    "ioredis": "^6.1.1",
     "jsonwebtoken": "^9.0.2",
     "mammoth": "^1.9.0",
     "mongoose": "^8.9.5",
@@ -27,6 +50,8 @@
     "nodemailer": "^6.10.0",
     "openai": "^4.85.4",
     "pdf-parse": "^1.1.1",
+    "pdfkit": "^0.21.0",
+    "playwright": "^1.65.2",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -45,4 +70,3 @@
     "vitest": "^3.0.5"
   }
 }
-

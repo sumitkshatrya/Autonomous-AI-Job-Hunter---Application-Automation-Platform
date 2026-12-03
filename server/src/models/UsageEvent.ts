@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IUsageEventDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -44,4 +44,6 @@ const UsageEventSchema = new Schema<IUsageEventDocument>(
 
 UsageEventSchema.index({ userId: 1, eventType: 1, timestamp: -1 });
 
-export const UsageEvent = model<IUsageEventDocument>('UsageEvent', UsageEventSchema);
+export const UsageEvent =
+  (models.UsageEvent as Model<IUsageEventDocument>) ||
+  model<IUsageEventDocument>('UsageEvent', UsageEventSchema);

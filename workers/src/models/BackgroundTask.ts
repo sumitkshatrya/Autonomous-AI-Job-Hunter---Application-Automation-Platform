@@ -43,7 +43,6 @@ const BackgroundTaskSchema = new Schema<IBackgroundTaskDocument>(
 BackgroundTaskSchema.index({ queueName: 1, status: 1, runAt: 1 });
 BackgroundTaskSchema.index({ status: 1, lockedAt: 1 });
 
-export const BackgroundTask = mongoose.model<IBackgroundTaskDocument>(
-  'BackgroundTask',
-  BackgroundTaskSchema
-);
+export const BackgroundTask =
+  (mongoose.models.BackgroundTask as mongoose.Model<IBackgroundTaskDocument>) ||
+  mongoose.model<IBackgroundTaskDocument>('BackgroundTask', BackgroundTaskSchema);

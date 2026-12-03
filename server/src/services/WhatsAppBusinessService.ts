@@ -53,12 +53,19 @@ export class WhatsAppBusinessService {
     }
 
     if (!token || !phoneId) {
-      logger.info(
-        `[WHATSAPP] 📱 Safe dispatch recorded for +${cleanPhone}. Set WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID in server/.env for live Meta delivery.`
+      logger.warn(
+        `[WHATSAPP] Meta WhatsApp credentials not configured for user ${userId}. Cannot send message to +${cleanPhone}.`
       );
       return {
-        success: true,
-        messageId: `wamid.HBgL${Date.now()}${Math.floor(Math.random() * 10000)}`,
+        success: false,
+        error: 'WhatsApp Business Cloud API credentials are not configured or verified.',
+      };
+    }
+
+    if (account && !account.isVerified) {
+      return {
+        success: false,
+        error: 'WhatsApp Business Cloud API account is not verified with Meta.',
       };
     }
 
@@ -123,7 +130,16 @@ export class WhatsAppBusinessService {
       }
 
       const messageId = response.data?.messages?.[0]?.id;
-      logger.info(`[WHATSAPP] 📱 Live Meta WhatsApp message delivered to +${cleanPhone}! (ID: ${messageId})`);
+      if (!messageId) {
+        return { success: false, error: 'Meta API returned response without message ID confirmation' };
+      }
+
+      if (account) {
+        account.messagesSentToday = (account.messagesSentToday || 0) + 1;
+        await account.save();
+      }
+
+      logger.info(`[WHATSAPP] Live Meta WhatsApp message delivered to +${cleanPhone}! (ID: ${messageId})`);
       return { success: true, messageId };
     } catch (err: any) {
       const errObj = err.response?.data?.error;

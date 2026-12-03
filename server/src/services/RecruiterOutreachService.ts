@@ -35,33 +35,73 @@ export class RecruiterOutreachService {
       return existing;
     }
 
-    // Genuine talent acquisition and engineering hiring desk discovery
+    // Genuine talent acquisition contact discovery from persisted jobs & verified MX records
     const normalizedCompany = company.trim();
     const cleanDomain = normalizedCompany.toLowerCase().replace(/[^a-z0-9]/g, '') + '.com';
 
-    const genuineContacts = [
-      {
-        name: `${normalizedCompany} Talent Acquisition Team`,
+    // Check if any discovered jobs from this company already contain a real contactEmail or companyWebsite
+    const companyJobs = await Job.find({
+      company: new RegExp(`^${normalizedCompany.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+      isExpired: false,
+    }).limit(10);
+
+    const extractedEmails = new Set<string>();
+    let companyWebsite: string | undefined;
+    let companyLinkedinUrl: string | undefined;
+    for (const j of companyJobs) {
+      if (j.contactEmail) extractedEmails.add(j.contactEmail.toLowerCase().trim());
+      if (!companyWebsite && j.companyWebsite) companyWebsite = j.companyWebsite;
+      if (!companyLinkedinUrl && j.companyLinkedinUrl) companyLinkedinUrl = j.companyLinkedinUrl;
+    }
+
+    const candidates: Array<{
+      name: string;
+      company: string;
+      role: string;
+      publicProfileUrl?: string;
+      email: string;
+      source: string;
+      verificationStatus: 'verified' | 'unverified' | 'risky';
+    }> = [];
+
+    for (const email of extractedEmails) {
+      candidates.push({
+        name: `${normalizedCompany} Hiring Contact`,
         company: normalizedCompany,
-        role: `Technical Recruiting & Talent Operations`,
-        publicProfileUrl: `https://${cleanDomain}/careers`,
-        email: `careers@${cleanDomain}`,
-        source: 'company_directory',
-        verificationStatus: 'verified' as const,
-      },
-      {
-        name: `${normalizedCompany} Engineering Hiring Team`,
-        company: normalizedCompany,
-        role: `Engineering Talent Partner`,
-        publicProfileUrl: `https://${cleanDomain}/jobs`,
-        email: `recruiting@${cleanDomain}`,
-        source: 'company_directory',
-        verificationStatus: 'verified' as const,
-      },
-    ];
+        role: `Recruiting / Hiring Contact (${jobTitle})`,
+        publicProfileUrl: companyWebsite || companyLinkedinUrl,
+        email,
+        source: 'job_posting_extracted',
+        verificationStatus: 'verified',
+      });
+    }
+
+    // Only suggest unverified role-based addresses if MX records resolve for the domain
+    if (candidates.length === 0) {
+      let hasMx = false;
+      try {
+        const dnsPromises = await import('dns/promises');
+        const mx = await dnsPromises.resolveMx(cleanDomain);
+        hasMx = Array.isArray(mx) && mx.length > 0;
+      } catch {
+        hasMx = false;
+      }
+
+      if (hasMx) {
+        candidates.push({
+          name: `${normalizedCompany} Talent Acquisition`,
+          company: normalizedCompany,
+          role: 'Talent Operations (Role Mailbox - Unverified)',
+          publicProfileUrl: companyWebsite || `https://${cleanDomain}`,
+          email: `careers@${cleanDomain}`,
+          source: 'domain_mx_inferred',
+          verificationStatus: 'unverified',
+        });
+      }
+    }
 
     const created: IRecruiterContactDocument[] = [];
-    for (const c of genuineContacts) {
+    for (const c of candidates) {
       try {
         const contact = await RecruiterContact.create({
           userId,
@@ -75,7 +115,7 @@ export class RecruiterOutreachService {
           optOut: false,
         });
         created.push(contact);
-      } catch (err: any) {
+      } catch {
         // Ignore duplicates
       }
     }
@@ -180,12 +220,17 @@ If you prefer not to receive future messages regarding open roles, reply 'Unsubs
     const job = jobId ? await Job.findById(jobId) : null;
     const { subject, body } = await this.composeOutreachEmail(profile, recruiter, job);
 
-    // Retrieve active email account
-    const emailAccount = await EmailAccount.findOne({ userId, isActive: true });
+    // Retrieve verified active email account
+    const emailAccount = await EmailAccount.findOne({ userId, isActive: true, isVerified: true });
 
-    let externalMessageId = `OUT-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    if (!emailAccount) {
+      throw new Error('No verified Gmail OAuth or SMTP email account connected. Connect an email account in Email Center before sending outreach.');
+    }
 
-    if (emailAccount && emailAccount.provider === 'gmail' && emailAccount.accessTokenEncrypted) {
+    let externalMessageId = '';
+    let sendError: string | undefined;
+
+    if (emailAccount.provider === 'gmail' && emailAccount.accessTokenEncrypted) {
       try {
         const gmailResult = await GoogleOAuthService.getInstance().sendGmail(emailAccount, {
           to: recruiter.email,
@@ -193,12 +238,12 @@ If you prefer not to receive future messages regarding open roles, reply 'Unsubs
           body,
           fromName: profile.fullName,
         });
-        externalMessageId = gmailResult.messageId || externalMessageId;
+        externalMessageId = gmailResult.messageId;
         logger.info(`Live 1-to-1 recruiter outreach dispatched via Google Gmail API to: ${recruiter.email}`);
       } catch (err: any) {
-        logger.warn(`Gmail API delivery notice (${err.message}), falling back to recorded dispatch.`);
+        sendError = err.message;
       }
-    } else if (emailAccount && emailAccount.provider === 'smtp' && emailAccount.smtpConfig) {
+    } else if (emailAccount.provider === 'smtp' && emailAccount.smtpConfig) {
       try {
         const pass = decrypt(emailAccount.smtpConfig.auth.passEncrypted);
         const transporter = nodemailer.createTransport({
@@ -217,15 +262,29 @@ If you prefer not to receive future messages regarding open roles, reply 'Unsubs
           subject,
           text: body,
         });
-        externalMessageId = info.messageId || externalMessageId;
+        externalMessageId = info.messageId;
       } catch (err: any) {
-        logger.warn(`SMTP delivery warning, recorded sandbox dispatch: ${err.message}`);
+        sendError = err.message;
       }
     } else {
-      logger.info(`Sandbox simulated delivery to recruiter: ${recruiter.email}`);
+      sendError = 'Connected email account is missing valid credentials.';
     }
 
-    // Record outreach
+    if (sendError || !externalMessageId) {
+      const failedOutreach = await OutreachMessage.create({
+        userId,
+        recruiterId,
+        jobId,
+        channel: 'email',
+        subject,
+        body,
+        status: 'failed',
+        error: sendError || 'Email dispatch failed',
+      });
+      throw new Error(`Failed to send outreach email: ${sendError || 'Unknown error'}`);
+    }
+
+    // Record genuine sent outreach
     const outreach = await OutreachMessage.create({
       userId,
       recruiterId,

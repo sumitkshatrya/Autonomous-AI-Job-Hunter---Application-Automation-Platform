@@ -1,7 +1,5 @@
-version: '3.8'
-
 services:
-  # MongoDB Atlas / Community persistence
+  # MongoDB Persistence
   mongodb:
     image: mongo:7.0
     container_name: autoapply-mongodb
@@ -12,6 +10,27 @@ services:
       - mongo_data:/data/db
     environment:
       MONGO_INITDB_DATABASE: autoapply-ai
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for BullMQ Queues & Distributed Locks
+  redis:
+    image: redis:7-alpine
+    container_name: autoapply-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   # Express REST API Backend
   server:
@@ -23,20 +42,30 @@ services:
     ports:
       - "5000:5000"
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       PORT: 5000
       NODE_ENV: production
-      MONGODB_URI: mongodb://mongodb:27017/autoapply-ai
-      JWT_SECRET: autoapply_super_production_secret_key_2026
-      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/autoapply-ai}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_SECRET: ${JWT_SECRET:-change_me_in_production_jwt_secret}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       AI_PROVIDER: ${AI_PROVIDER:-gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      CORS_ORIGIN: http://localhost:3000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
-  # Dedicated Background Worker Engine (Persistent MongoDB Task Queue)
+  # Dedicated Background Worker Engine (BullMQ + Redis + Playwright)
   workers:
     build:
       context: .
@@ -44,14 +73,19 @@ services:
     container_name: autoapply-workers
     restart: always
     depends_on:
-      - mongodb
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       NODE_ENV: production
-      MONGODB_URI: mongodb://mongodb:27017/autoapply-ai
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/autoapply-ai}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
       WORKER_CONCURRENCY: 5
       AI_PROVIDER: ${AI_PROVIDER:-gemini}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
 
   # React SPA Frontend Client (Nginx)
@@ -68,3 +102,4 @@ services:
 
 volumes:
   mongo_data:
+  redis_data:

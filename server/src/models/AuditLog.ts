@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IAuditLogDocument extends Document {
   userId?: Schema.Types.ObjectId;
@@ -32,4 +32,6 @@ const AuditLogSchema = new Schema<IAuditLogDocument>(
 
 AuditLogSchema.index({ userId: 1, action: 1, createdAt: -1 });
 
-export const AuditLog = model<IAuditLogDocument>('AuditLog', AuditLogSchema);
+export const AuditLog =
+  (models.AuditLog as Model<IAuditLogDocument>) ||
+  model<IAuditLogDocument>('AuditLog', AuditLogSchema);

@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { UserRole, SubscriptionTier } from '@autoapply/shared';
 
 export interface IUserDocument extends Document {
@@ -46,4 +46,6 @@ const UserSchema = new Schema<IUserDocument>(
 
 UserSchema.index({ organizationId: 1, role: 1 });
 
-export const User = model<IUserDocument>('User', UserSchema);
+export const User =
+  (models.User as Model<IUserDocument>) ||
+  model<IUserDocument>('User', UserSchema);

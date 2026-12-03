@@ -1,9 +1,14 @@
 import pdfParse from 'pdf-parse';
 import mammoth from 'mammoth';
+import PDFDocument from 'pdfkit';
+import { Document as DocxDocument, Packer, Paragraph, TextRun, HeadingLevel } from 'docx';
+import fs from 'fs';
+import path from 'path';
+import { config } from '../config';
 import { AIService } from './AIService';
 import { Resume, IResumeDocument } from '../models/Resume';
 import { ResumeVersion, IResumeVersionDocument } from '../models/ResumeVersion';
-import { CandidateProfile } from '../models/CandidateProfile';
+import { CandidateProfile, ICandidateProfileDocument } from '../models/CandidateProfile';
 import { logger } from '../utils/logger';
 import { ISkill, IWorkExperience, IEducation, IProject, IProfileCompleteness } from '@autoapply/shared';
 
@@ -91,21 +96,45 @@ Return ONLY valid JSON matching this exact structure:
   }
 
   /**
-   * Generates a tailored resume version tailored for a specific job without falsifying any facts.
+   * Generates a tailored resume version for a specific job strictly preserving verified candidate facts.
+   * Never invents employment history, degrees, dates, or skills.
    */
   public async tailorResumeForJob(
     userId: string,
     baseResume: IResumeDocument,
     jobTitle: string,
     jobDescription: string,
-    jobId?: string
+    jobId?: string,
+    jobSkills: string[] = []
   ): Promise<IResumeVersionDocument> {
-    const rawText = baseResume.rawExtractedText;
+    const rawText = baseResume.rawExtractedText || '';
+    const profile = await CandidateProfile.findOne({ userId }).catch(() => null);
+    const snap = baseResume.parsedProfileSnapshot || {};
+
+    const verifiedName = profile?.fullName || snap.fullName || 'Candidate';
+    const verifiedEmail = profile?.email || snap.email || '';
+    const verifiedPhone = profile?.phone || snap.phone || '';
+    const verifiedLocation = profile?.currentLocation || snap.currentLocation || '';
+    const verifiedSkills: string[] = (
+      profile?.skills?.length ? profile.skills.map((s) => s.name) : (snap.skills || []).map((s: any) => s.name)
+    ).filter(Boolean);
+    const verifiedWork: IWorkExperience[] = profile?.workHistory?.length
+      ? profile.workHistory
+      : snap.workHistory || [];
+    const verifiedEdu: IEducation[] = profile?.education?.length
+      ? profile.education
+      : snap.education || [];
+    const verifiedProjects: IProject[] = profile?.projects?.length
+      ? profile.projects
+      : snap.projects || [];
+
+    // Compute ATS keyword analysis strictly against verified skills & resume text
+    const atsAnalysis = this.analyzeAtsAndQuality(rawText, jobDescription, jobSkills, verifiedSkills);
 
     const systemPrompt = `You are an AI Resume Tailoring Agent.
 Tailor the candidate's verified resume for the specific target job.
-CRITICAL RULE: NEVER invent, hallucinate, or inflate accomplishments, skills, employment dates, or past employers.
-Only rephrase, highlight, and reorganize true existing candidate achievements to directly address target job requirements.
+CRITICAL RULE: NEVER invent, hallucinate, or inflate accomplishments, skills, employment dates, degrees, or past employers.
+Only reorder and highlight verified skills from the candidate's verified skill list, and rephrase existing bullet points truthfully.
 Output JSON:
 {
   "tailoredHeadline": string,
@@ -115,37 +144,90 @@ Output JSON:
   "changesSummary": string[]
 }`;
 
-    const userPrompt = `Target Job: ${jobTitle}\n\nJob Description:\n${jobDescription}\n\nCandidate Resume Facts:\n${rawText}`;
+    const userPrompt = `Target Job: ${jobTitle}\n\nJob Description:\n${jobDescription.slice(0, 4000)}\n\nVerified Skills: ${verifiedSkills.join(', ')}\n\nCandidate Resume Facts:\n${rawText.slice(0, 8000)}`;
+
+    const verifiedSkillSet = new Set(verifiedSkills.map((s) => s.toLowerCase()));
+    const jobTextLower = `${jobTitle} ${jobDescription}`.toLowerCase();
+    const prioritizedVerifiedSkills = [...verifiedSkills].sort((a, b) => {
+      const aInJob = jobTextLower.includes(a.toLowerCase()) ? 1 : 0;
+      const bInJob = jobTextLower.includes(b.toLowerCase()) ? 1 : 0;
+      return bInJob - aInJob;
+    });
 
     const parsed = await this.aiService.generateJSON(
       systemPrompt,
       userPrompt,
       () => ({
-        tailoredHeadline: `${jobTitle} Specialist`,
-        tailoredSummary: `Results-oriented engineer with verified experience building scalable cloud platforms.`,
-        highlightedSkills: ['TypeScript', 'React', 'Node.js', 'MongoDB', 'Docker'],
+        tailoredHeadline: profile?.headline || snap.headline || jobTitle,
+        tailoredSummary: `${profile?.headline || snap.headline || 'Software Engineer'} with ${profile?.yearsOfExperience ?? snap.yearsOfExperience ?? 0} years of verified experience in ${prioritizedVerifiedSkills.slice(0, 6).join(', ')}.`,
+        highlightedSkills: prioritizedVerifiedSkills.slice(0, 12),
         tailoredBulletPoints: [],
-        changesSummary: ['Prioritized relevant technical skills for ATS compliance.'],
+        changesSummary: [
+          'Reordered verified candidate skills to prioritize job-relevant keywords.',
+          `ATS keyword coverage: ${atsAnalysis.atsScore}% (${atsAnalysis.matchedKeywords.length} matched keywords).`,
+        ],
       })
     );
 
-    const tailoredHeadline = parsed.tailoredHeadline || `${jobTitle} Specialist`;
-    const tailoredSummary = parsed.tailoredSummary || `Results-oriented software engineer.`;
-    const highlightedSkills = parsed.highlightedSkills?.length ? parsed.highlightedSkills : ['TypeScript', 'React', 'Node.js', 'MongoDB'];
-    const bulletPoints = parsed.tailoredBulletPoints || [];
+    const tailoredHeadline = parsed.tailoredHeadline || profile?.headline || snap.headline || jobTitle;
+    const tailoredSummary =
+      parsed.tailoredSummary ||
+      `${tailoredHeadline} specializing in ${prioritizedVerifiedSkills.slice(0, 5).join(', ')}.`;
 
-    const markdown = `# ${baseResume.parsedProfileSnapshot?.fullName || 'Candidate'}
-**${tailoredHeadline}** | ${baseResume.parsedProfileSnapshot?.email || ''} | ${baseResume.parsedProfileSnapshot?.phone || ''}
+    // Enforce factual skill guard: filter AI-returned skills so ONLY verified candidate skills are included
+    const aiSkills: string[] = Array.isArray(parsed.highlightedSkills) ? parsed.highlightedSkills : [];
+    const safeHighlightedSkills = aiSkills.filter((s) => verifiedSkillSet.has(s.toLowerCase()));
+    const highlightedSkills =
+      safeHighlightedSkills.length > 0 ? safeHighlightedSkills : prioritizedVerifiedSkills.slice(0, 12);
+
+    const bulletPoints = Array.isArray(parsed.tailoredBulletPoints) ? parsed.tailoredBulletPoints : [];
+
+    const experienceSection =
+      verifiedWork.length > 0
+        ? verifiedWork
+            .map(
+              (w) =>
+                `### ${w.role} — ${w.company}\n${w.location ? `${w.location} | ` : ''}${w.startDate} - ${w.current ? 'Present' : w.endDate || ''}\n${(w.achievements || []).map((a) => `- ${a}`).join('\n')}`
+            )
+            .join('\n\n')
+        : rawText.slice(0, 1500);
+
+    const educationSection =
+      verifiedEdu.length > 0
+        ? verifiedEdu
+            .map(
+              (e) =>
+                `- **${e.degree}**${e.fieldOfStudy ? ` in ${e.fieldOfStudy}` : ''} — ${e.institution} (${e.startDate}${e.endDate ? ` - ${e.endDate}` : ''})`
+            )
+            .join('\n')
+        : '';
+
+    const projectsSection =
+      verifiedProjects.length > 0
+        ? verifiedProjects
+            .map(
+              (p) =>
+                `- **${p.name}**: ${p.description}${(p.technologiesUsed || []).length ? ` _(${p.technologiesUsed.join(', ')})_` : ''}`
+            )
+            .join('\n')
+        : '';
+
+    const contactLine = [tailoredHeadline, verifiedEmail, verifiedPhone, verifiedLocation]
+      .filter(Boolean)
+      .join(' | ');
+
+    const markdown = `# ${verifiedName}
+**${contactLine}**
 
 ## Professional Summary
 ${tailoredSummary}
 
-## Core Competencies
+## Verified Core Competencies
 ${highlightedSkills.join(' • ')}
 
 ## Professional Experience
-${baseResume.rawExtractedText.slice(0, 1000)}
-`;
+${experienceSection}
+${projectsSection ? `\n## Key Projects\n${projectsSection}\n` : ''}${educationSection ? `\n## Education\n${educationSection}\n` : ''}`;
 
     const version = await ResumeVersion.create({
       userId,
@@ -156,14 +238,318 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
       highlightedSkills,
       tailoredBulletPoints: bulletPoints,
       formattedMarkdownContent: markdown,
+      atsScore: atsAnalysis.atsScore,
+      matchedKeywords: atsAnalysis.matchedKeywords,
+      missingKeywords: atsAnalysis.missingKeywords,
+      qualityScore: atsAnalysis.qualityScore,
+      qualityFeedback: atsAnalysis.qualityFeedback,
       changesSummary: parsed.changesSummary || [
-        'Aligned executive summary with target job requirements',
-        'Reordered core competencies to match job description priority keywords',
+        'Aligned summary with target job keywords using verified facts only',
+        'Prioritized relevant verified competencies for ATS compatibility',
       ],
       isFactuallyAccurate: true,
     });
 
+    // Generate and persist PDF and DOCX outputs
+    try {
+      const { pdfPath, docxPath } = await this.generateResumeFiles(version, {
+        fullName: verifiedName,
+        email: verifiedEmail,
+        phone: verifiedPhone,
+        location: verifiedLocation,
+        workHistory: verifiedWork,
+        education: verifiedEdu,
+        projects: verifiedProjects,
+      });
+      version.formattedPdfStorageKey = pdfPath;
+      version.formattedDocxStorageKey = docxPath;
+      await version.save();
+    } catch (fileErr: any) {
+      logger.warn(`Resume PDF/DOCX export warning: ${fileErr.message}`);
+    }
+
     return version;
+  }
+
+  /**
+   * Computes ATS keyword coverage and resume quality metrics
+   */
+  public analyzeAtsAndQuality(
+    resumeText: string,
+    jobDescription: string,
+    jobSkills: string[] = [],
+    verifiedSkills: string[] = []
+  ): {
+    atsScore: number;
+    matchedKeywords: string[];
+    missingKeywords: string[];
+    qualityScore: number;
+    qualityFeedback: string[];
+  } {
+    const combinedResume = `${resumeText} ${verifiedSkills.join(' ')}`.toLowerCase();
+    const extractedFromJob = this.extractKeywordsFromJD(jobDescription);
+    const allTargetKeywords = Array.from(
+      new Set([...jobSkills, ...extractedFromJob].map((k) => k.trim()).filter(Boolean))
+    );
+
+    const matchedKeywords: string[] = [];
+    const missingKeywords: string[] = [];
+
+    for (const kw of allTargetKeywords) {
+      const lower = kw.toLowerCase();
+      if (combinedResume.includes(lower)) {
+        matchedKeywords.push(kw);
+      } else {
+        missingKeywords.push(kw);
+      }
+    }
+
+    const atsScore =
+      allTargetKeywords.length > 0
+        ? Math.round((matchedKeywords.length / allTargetKeywords.length) * 100)
+        : 75;
+
+    let qualityScore = 60;
+    const qualityFeedback: string[] = [];
+    if (resumeText.length >= 400) qualityScore += 15;
+    else qualityFeedback.push('Resume text is concise; consider expanding verified project and role bullet details.');
+
+    if (/\d+%|\d+\+|\$\d+|users|latency|throughput/i.test(resumeText)) {
+      qualityScore += 15;
+    } else {
+      qualityFeedback.push('Add quantifiable impact metrics where factually accurate (e.g., latency reduction, user count).');
+    }
+
+    if (verifiedSkills.length >= 6) qualityScore += 10;
+    else qualityFeedback.push('Ensure all verified technical competencies are listed clearly.');
+
+    return {
+      atsScore,
+      matchedKeywords: matchedKeywords.slice(0, 20),
+      missingKeywords: missingKeywords.slice(0, 15),
+      qualityScore: Math.min(100, qualityScore),
+      qualityFeedback,
+    };
+  }
+
+  private extractKeywordsFromJD(jd: string): string[] {
+    const knownTech = [
+      'React', 'React.js', 'Next.js', 'TypeScript', 'JavaScript', 'Node.js', 'Express.js',
+      'MongoDB', 'PostgreSQL', 'MySQL', 'Redis', 'Docker', 'Kubernetes', 'AWS', 'GCP',
+      'GraphQL', 'REST API', 'Tailwind CSS', 'HTML', 'CSS', 'Java', 'Python', 'Git', 'CI/CD',
+      'Microservices', 'Playwright', 'BullMQ',
+    ];
+    const lower = (jd || '').toLowerCase();
+    return knownTech.filter((t) => lower.includes(t.toLowerCase()));
+  }
+
+  /**
+   * Generates real PDF and DOCX buffers and writes them to storage directory
+   */
+  public async generateResumeFiles(
+    version: IResumeVersionDocument,
+    details: {
+      fullName: string;
+      email?: string;
+      phone?: string;
+      location?: string;
+      workHistory?: IWorkExperience[];
+      education?: IEducation[];
+      projects?: IProject[];
+    }
+  ): Promise<{ pdfPath: string; docxPath: string; pdfBuffer: Buffer; docxBuffer: Buffer }> {
+    const dir = path.resolve(config.storage.uploadDir, 'resumes', version.userId.toString());
+    fs.mkdirSync(dir, { recursive: true });
+
+    const pdfBuffer = await this.buildPdfBuffer(version, details);
+    const docxBuffer = await this.buildDocxBuffer(version, details);
+
+    const baseName = `resume-${version._id.toString()}`;
+    const pdfPath = path.join(dir, `${baseName}.pdf`);
+    const docxPath = path.join(dir, `${baseName}.docx`);
+
+    fs.writeFileSync(pdfPath, pdfBuffer);
+    fs.writeFileSync(docxPath, docxBuffer);
+
+    return { pdfPath, docxPath, pdfBuffer, docxBuffer };
+  }
+
+  public async buildPdfBuffer(
+    version: IResumeVersionDocument,
+    details: {
+      fullName: string;
+      email?: string;
+      phone?: string;
+      location?: string;
+      workHistory?: IWorkExperience[];
+      education?: IEducation[];
+      projects?: IProject[];
+    }
+  ): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const doc = new PDFDocument({ margin: 48, size: 'A4' });
+      const chunks: Buffer[] = [];
+      doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      doc.fontSize(20).font('Helvetica-Bold').text(details.fullName || 'Candidate');
+      doc.fontSize(11).font('Helvetica').fillColor('#334155').text(version.tailoredHeadline);
+      const contact = [details.email, details.phone, details.location].filter(Boolean).join('  |  ');
+      if (contact) {
+        doc.fontSize(9.5).fillColor('#475569').text(contact);
+      }
+      doc.moveDown(0.8);
+
+      doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('PROFESSIONAL SUMMARY');
+      doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor('#cbd5e1').stroke();
+      doc.moveDown(0.3);
+      doc.fontSize(10).font('Helvetica').fillColor('#1e293b').text(version.tailoredSummary);
+      doc.moveDown(0.8);
+
+      if (version.highlightedSkills?.length) {
+        doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('CORE COMPETENCIES');
+        doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor('#cbd5e1').stroke();
+        doc.moveDown(0.3);
+        doc.fontSize(10).font('Helvetica').fillColor('#1e293b').text(version.highlightedSkills.join(' • '));
+        doc.moveDown(0.8);
+      }
+
+      if (details.workHistory && details.workHistory.length > 0) {
+        doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('EXPERIENCE');
+        doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor('#cbd5e1').stroke();
+        doc.moveDown(0.3);
+        for (const w of details.workHistory) {
+          doc.fontSize(10.5).font('Helvetica-Bold').fillColor('#0f172a').text(`${w.role} — ${w.company}`);
+          doc
+            .fontSize(9)
+            .font('Helvetica-Oblique')
+            .fillColor('#475569')
+            .text(`${w.location ? `${w.location} | ` : ''}${w.startDate} – ${w.current ? 'Present' : w.endDate || ''}`);
+          for (const ach of w.achievements || []) {
+            doc.fontSize(9.5).font('Helvetica').fillColor('#1e293b').text(`• ${ach}`, { indent: 10 });
+          }
+          doc.moveDown(0.4);
+        }
+      }
+
+      if (details.projects && details.projects.length > 0) {
+        doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('PROJECTS');
+        doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor('#cbd5e1').stroke();
+        doc.moveDown(0.3);
+        for (const p of details.projects) {
+          doc.fontSize(10).font('Helvetica-Bold').fillColor('#0f172a').text(p.name);
+          if (p.description) {
+            doc.fontSize(9.5).font('Helvetica').fillColor('#1e293b').text(p.description);
+          }
+          doc.moveDown(0.3);
+        }
+      }
+
+      if (details.education && details.education.length > 0) {
+        doc.fontSize(12).font('Helvetica-Bold').fillColor('#0f172a').text('EDUCATION');
+        doc.moveTo(48, doc.y).lineTo(547, doc.y).strokeColor('#cbd5e1').stroke();
+        doc.moveDown(0.3);
+        for (const e of details.education) {
+          doc
+            .fontSize(10)
+            .font('Helvetica-Bold')
+            .fillColor('#0f172a')
+            .text(`${e.degree}${e.fieldOfStudy ? ` in ${e.fieldOfStudy}` : ''} — ${e.institution}`);
+          doc
+            .fontSize(9)
+            .font('Helvetica')
+            .fillColor('#475569')
+            .text(`${e.startDate}${e.endDate ? ` – ${e.endDate}` : ''}${e.grade ? ` | ${e.grade}` : ''}`);
+          doc.moveDown(0.3);
+        }
+      }
+
+      doc.end();
+    });
+  }
+
+  public async buildDocxBuffer(
+    version: IResumeVersionDocument,
+    details: {
+      fullName: string;
+      email?: string;
+      phone?: string;
+      location?: string;
+      workHistory?: IWorkExperience[];
+      education?: IEducation[];
+      projects?: IProject[];
+    }
+  ): Promise<Buffer> {
+    const children: Paragraph[] = [
+      new Paragraph({
+        text: details.fullName || 'Candidate',
+        heading: HeadingLevel.TITLE,
+      }),
+      new Paragraph({
+        children: [
+          new TextRun({ text: version.tailoredHeadline, bold: true }),
+          new TextRun({
+            text: `  |  ${[details.email, details.phone, details.location].filter(Boolean).join(' | ')}`,
+          }),
+        ],
+      }),
+      new Paragraph({ text: 'Professional Summary', heading: HeadingLevel.HEADING_2 }),
+      new Paragraph({ text: version.tailoredSummary }),
+      new Paragraph({ text: 'Core Competencies', heading: HeadingLevel.HEADING_2 }),
+      new Paragraph({ text: (version.highlightedSkills || []).join(' • ') }),
+    ];
+
+    if (details.workHistory && details.workHistory.length > 0) {
+      children.push(new Paragraph({ text: 'Experience', heading: HeadingLevel.HEADING_2 }));
+      for (const w of details.workHistory) {
+        children.push(
+          new Paragraph({
+            children: [
+              new TextRun({ text: `${w.role} — ${w.company}`, bold: true }),
+              new TextRun({
+                text: ` (${w.startDate} - ${w.current ? 'Present' : w.endDate || ''})`,
+                italics: true,
+              }),
+            ],
+          })
+        );
+        for (const ach of w.achievements || []) {
+          children.push(new Paragraph({ text: ach, bullet: { level: 0 } }));
+        }
+      }
+    }
+
+    if (details.projects && details.projects.length > 0) {
+      children.push(new Paragraph({ text: 'Projects', heading: HeadingLevel.HEADING_2 }));
+      for (const p of details.projects) {
+        children.push(
+          new Paragraph({
+            children: [
+              new TextRun({ text: p.name, bold: true }),
+              new TextRun({ text: p.description ? `: ${p.description}` : '' }),
+            ],
+          })
+        );
+      }
+    }
+
+    if (details.education && details.education.length > 0) {
+      children.push(new Paragraph({ text: 'Education', heading: HeadingLevel.HEADING_2 }));
+      for (const e of details.education) {
+        children.push(
+          new Paragraph({
+            text: `${e.degree}${e.fieldOfStudy ? ` in ${e.fieldOfStudy}` : ''} — ${e.institution} (${e.startDate}${e.endDate ? ` - ${e.endDate}` : ''})`,
+          })
+        );
+      }
+    }
+
+    const doc = new DocxDocument({
+      sections: [{ properties: {}, children }],
+    });
+
+    return Packer.toBuffer(doc);
   }
 
   /**
@@ -289,7 +675,7 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
 
     // 1. Email & Phone
     const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/i);
-    const email = emailMatch ? emailMatch[0].trim() : 'candidate@example.com';
+    const email = emailMatch ? emailMatch[0].trim() : '';
 
     const phoneMatch = text.match(/(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,5}\)?[-.\s]?\d{3,5}[-.\s]?\d{3,5}/);
     const phone = phoneMatch ? phoneMatch[0].trim() : '';
@@ -312,7 +698,6 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
         break;
       }
     }
-    if (!fullName) fullName = 'Sumit Kumar';
 
     // 3. Location, Country, and Headline
     let country = 'India';
@@ -394,7 +779,7 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
       if (locMatch) {
         currentLocation = this.cleanGlyphs(locMatch[1]);
       } else {
-        currentLocation = 'Moradabad, UP, India';
+        currentLocation = '';
       }
     }
 
@@ -540,10 +925,10 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
         if (currentProj && currentProj.name) {
           projects.push({
             name: currentProj.name,
-            description: currentProj.description || 'Full-stack application engineered with modern frameworks.',
-            role: currentProj.role || 'Full Stack Engineer',
-            liveUrl: currentProj.liveUrl || 'https://github.com/sumitkshatrya',
-            repoUrl: currentProj.repoUrl || 'https://github.com/sumitkshatrya',
+            description: currentProj.description || '',
+            role: currentProj.role || 'Developer',
+            liveUrl: currentProj.liveUrl || '',
+            repoUrl: currentProj.repoUrl || '',
             technologiesUsed: currentProj.technologiesUsed || [],
           });
         }
@@ -561,9 +946,9 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
         currentProj = {
           name: projName,
           description: '',
-          role: 'Full Stack Engineer',
-          liveUrl: 'https://github.com/sumitkshatrya',
-          repoUrl: 'https://github.com/sumitkshatrya',
+          role: 'Developer',
+          liveUrl: '',
+          repoUrl: '',
           technologiesUsed: techStack,
         };
       } else if (currentProj) {
@@ -580,10 +965,10 @@ ${baseResume.rawExtractedText.slice(0, 1000)}
     if (currentProj && currentProj.name) {
       projects.push({
         name: currentProj.name,
-        description: currentProj.description || 'Full-stack application engineered with modern frameworks.',
-        role: currentProj.role || 'Full Stack Engineer',
-        liveUrl: currentProj.liveUrl || 'https://github.com/sumitkshatrya',
-        repoUrl: currentProj.repoUrl || 'https://github.com/sumitkshatrya',
+        description: currentProj.description || '',
+        role: currentProj.role || 'Developer',
+        liveUrl: currentProj.liveUrl || '',
+        repoUrl: currentProj.repoUrl || '',
         technologiesUsed: currentProj.technologiesUsed || [],
       });
     }

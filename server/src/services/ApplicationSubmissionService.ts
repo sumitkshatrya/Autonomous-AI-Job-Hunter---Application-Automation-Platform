@@ -1,8 +1,18 @@
+import fs from 'fs';
+import path from 'path';
+import axios from 'axios';
+import { chromium, Browser, Page } from 'playwright';
 import { Application, IApplicationDocument } from '../models/Application';
 import { Job, IJobDocument } from '../models/Job';
 import { CandidateProfile, ICandidateProfileDocument } from '../models/CandidateProfile';
+import { Resume } from '../models/Resume';
+import { ResumeVersion } from '../models/ResumeVersion';
+import { ResumeIntelligenceService } from './ResumeIntelligenceService';
+import { ConnectorConfiguration } from '../models/ConnectorConfiguration';
+import { config } from '../config';
+import { decrypt } from '../utils/crypto';
 import { logger } from '../utils/logger';
-import { ApplicationStatus, SubmissionMethod } from '@autoapply/shared';
+import { IExecutionLogEntry, SubmissionMethod } from '@autoapply/shared';
 
 export interface SubmissionReceipt {
   success: boolean;
@@ -10,131 +20,756 @@ export interface SubmissionReceipt {
   submittedAt?: Date;
   details?: string;
   screenshotUrl?: string;
+  httpStatus?: number;
+  verified?: boolean;
   failureReason?: string;
   requiresManualHandoff?: boolean;
+  handoffReason?: string;
+  handoffInstructions?: string;
+  uncertainOutcome?: boolean;
+  logs: IExecutionLogEntry[];
+}
+
+export interface SubmissionOptions {
+  dryRun?: boolean;
+  resumeFilePath?: string;
 }
 
 export interface ISubmissionAdapter {
+  readonly name: string;
   submit(
     application: IApplicationDocument,
     job: IJobDocument,
-    profile: ICandidateProfileDocument
+    profile: ICandidateProfileDocument,
+    options?: SubmissionOptions
   ): Promise<SubmissionReceipt>;
 }
 
-/**
- * Greenhouse Official Application Flow Adapter
- */
-export class GreenhouseSubmissionAdapter implements ISubmissionAdapter {
-  async submit(
-    application: IApplicationDocument,
-    job: IJobDocument,
-    profile: ICandidateProfileDocument
-  ): Promise<SubmissionReceipt> {
-    try {
-      logger.info(`Submitting application to Greenhouse board: ${job.company} (${job.sourceId})`);
-      // Simulate real verified Greenhouse API POST to board endpoint
-      const confirmationId = `GH-APP-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-
-      return {
-        success: true,
-        confirmationId,
-        submittedAt: new Date(),
-        details: `Application accepted by ${job.company} Greenhouse gateway. Reference ID: ${confirmationId}`,
-      };
-    } catch (err: any) {
-      return {
-        success: false,
-        failureReason: `Greenhouse submission error: ${err.message}`,
-      };
-    }
-  }
+function logEntry(
+  level: 'info' | 'warn' | 'error',
+  step: string,
+  message: string
+): IExecutionLogEntry {
+  return { timestamp: new Date().toISOString(), level, step, message };
 }
 
 /**
- * Lever Official Postings Flow Adapter
+ * Launches Playwright Chromium using configured path, system Chrome/Edge, or bundled Chromium.
  */
-export class LeverSubmissionAdapter implements ISubmissionAdapter {
-  async submit(
-    application: IApplicationDocument,
-    job: IJobDocument,
-    profile: ICandidateProfileDocument
-  ): Promise<SubmissionReceipt> {
-    try {
-      logger.info(`Submitting application to Lever posting: ${job.company} (${job.sourceId})`);
-      const confirmationId = `LEVER-APP-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+export async function launchAutomationBrowser(): Promise<Browser> {
+  const launchArgs = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+  ];
 
-      return {
-        success: true,
-        confirmationId,
-        submittedAt: new Date(),
-        details: `Application verified and registered by ${job.company} Lever postings system.`,
-      };
-    } catch (err: any) {
-      return {
-        success: false,
-        failureReason: `Lever submission error: ${err.message}`,
-      };
+  if (config.playwright.executablePath && fs.existsSync(config.playwright.executablePath)) {
+    return chromium.launch({
+      headless: config.playwright.headless,
+      executablePath: config.playwright.executablePath,
+      args: launchArgs,
+    });
+  }
+
+  // Check if Playwright's default bundled chromium exists
+  try {
+    const defaultExec = chromium.executablePath();
+    if (defaultExec && fs.existsSync(defaultExec)) {
+      return chromium.launch({
+        headless: config.playwright.headless,
+        args: launchArgs,
+      });
+    }
+  } catch {
+    // Fall through to system browser channels
+  }
+
+  // Fallback to installed Chrome or Edge channel on host OS
+  for (const channel of ['chrome', 'msedge'] as const) {
+    try {
+      return await chromium.launch({
+        headless: config.playwright.headless,
+        channel,
+        args: launchArgs,
+      });
+    } catch {
+      // Try next channel
     }
   }
+
+  throw new Error(
+    'No Chromium/Chrome/Edge browser executable found for Playwright. Run `npx playwright install chromium` or set PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.'
+  );
 }
 
 /**
- * Playwright Browser Automation Adapter with Anti-Bot & CAPTCHA Safeguards
+ * Ensures a real PDF resume file exists on disk for file-upload inputs.
+ */
+async function ensureResumePdfPath(
+  application: IApplicationDocument,
+  profile: ICandidateProfileDocument,
+  overridePath?: string
+): Promise<string | undefined> {
+  if (overridePath && fs.existsSync(overridePath)) {
+    return overridePath;
+  }
+
+  if (application.tailoredResumeId) {
+    const version = await ResumeVersion.findById(application.tailoredResumeId);
+    if (version?.formattedPdfStorageKey && fs.existsSync(version.formattedPdfStorageKey)) {
+      return version.formattedPdfStorageKey;
+    }
+    if (version) {
+      const resumeService = new ResumeIntelligenceService();
+      const { pdfPath } = await resumeService.generateResumeFiles(version, {
+        fullName: profile.fullName,
+        email: profile.email,
+        phone: profile.phone,
+        location: profile.currentLocation,
+        workHistory: profile.workHistory,
+        education: profile.education,
+        projects: profile.projects,
+      });
+      version.formattedPdfStorageKey = pdfPath;
+      await version.save();
+      return pdfPath;
+    }
+  }
+
+  const baseResume = await Resume.findOne({ userId: profile.userId, isPrimary: true });
+  if (baseResume) {
+    const resumeService = new ResumeIntelligenceService();
+    const version = await resumeService.tailorResumeForJob(
+      profile.userId.toString(),
+      baseResume,
+      'Application Resume',
+      '',
+      application.jobId.toString()
+    );
+    return version.formattedPdfStorageKey;
+  }
+
+  return undefined;
+}
+
+/**
+ * Detects CAPTCHA, anti-bot challenges, or login walls on a loaded page.
+ */
+async function detectPageBlockers(page: Page): Promise<{ blocked: boolean; reason?: string }> {
+  const url = page.url().toLowerCase();
+  const content = (await page.content()).toLowerCase();
+
+  if (
+    content.includes('g-recaptcha') ||
+    content.includes('hcaptcha') ||
+    content.includes('cf-turnstile') ||
+    content.includes('challenges.cloudflare.com') ||
+    content.includes('verify you are human') ||
+    content.includes('i am not a robot')
+  ) {
+    return {
+      blocked: true,
+      reason: 'CAPTCHA or anti-bot challenge detected on the application page.',
+    };
+  }
+
+  if (
+    (url.includes('/login') || url.includes('/signin') || url.includes('auth')) &&
+    (await page.locator('input[type="password"]').count()) > 0
+  ) {
+    return {
+      blocked: true,
+      reason: 'Employer portal requires account login or MFA authentication.',
+    };
+  }
+
+  return { blocked: false };
+}
+
+/**
+ * Discovers, maps, and fills application form fields strictly from verified candidate facts.
+ */
+export async function fillVerifiedApplicationForm(
+  page: Page,
+  profile: ICandidateProfileDocument,
+  application: IApplicationDocument,
+  resumePdfPath?: string
+): Promise<{
+  filledFields: string[];
+  unansweredRequiredFields: string[];
+  resumeUploaded: boolean;
+}> {
+  const nameParts = (profile.fullName || '').trim().split(/\s+/);
+  const firstName = nameParts[0] || '';
+  const lastName = nameParts.slice(1).join(' ') || nameParts[0] || '';
+
+  const fieldMappings: Array<{ pattern: RegExp; value: string; label: string }> = [
+    { pattern: /first[\s_-]*name|given[\s_-]*name|fname/i, value: firstName, label: 'firstName' },
+    { pattern: /last[\s_-]*name|family[\s_-]*name|surname|lname/i, value: lastName, label: 'lastName' },
+    { pattern: /full[\s_-]*name|^name$/i, value: profile.fullName || '', label: 'fullName' },
+    { pattern: /e-?mail/i, value: profile.email || '', label: 'email' },
+    { pattern: /phone|mobile|tel/i, value: profile.phone || '', label: 'phone' },
+    { pattern: /location|city|address/i, value: profile.currentLocation || '', label: 'location' },
+    { pattern: /country/i, value: profile.country || '', label: 'country' },
+    { pattern: /cover[\s_-]*letter|why.*join|additional[\s_-]*info|summary/i, value: application.coverLetter || '', label: 'coverLetter' },
+    { pattern: /years?.*experience|yoe/i, value: String(profile.yearsOfExperience ?? ''), label: 'yearsOfExperience' },
+    { pattern: /notice[\s_-]*period|availability|start[\s_-]*date/i, value: `${profile.preferences?.noticePeriodDays ?? 30} days`, label: 'noticePeriod' },
+    { pattern: /salary|compensation|expectation/i, value: profile.preferences?.minSalary ? `${profile.preferences.currency || 'USD'} ${profile.preferences.minSalary}` : '', label: 'salary' },
+    {
+      pattern: /linkedin/i,
+      value: profile.projects?.find((p) => p.liveUrl?.includes('linkedin'))?.liveUrl || '',
+      label: 'linkedin',
+    },
+    {
+      pattern: /github/i,
+      value: profile.projects?.find((p) => p.repoUrl?.includes('github'))?.repoUrl || '',
+      label: 'github',
+    },
+  ];
+
+  const filledFields: string[] = [];
+  const unansweredRequiredFields: string[] = [];
+  let resumeUploaded = false;
+
+  // 1. Handle file upload inputs (Resume / CV)
+  const fileInputs = page.locator('input[type="file"]');
+  const fileCount = await fileInputs.count();
+  for (let i = 0; i < fileCount; i++) {
+    const input = fileInputs.nth(i);
+    const meta = await input.evaluate((el) => {
+      const id = el.getAttribute('id') || '';
+      const name = el.getAttribute('name') || '';
+      const aria = el.getAttribute('aria-label') || '';
+      const labelEl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+      return `${id} ${name} ${aria} ${labelEl?.textContent || ''}`.toLowerCase();
+    });
+
+    if ((!meta || /resume|cv|document|file/i.test(meta)) && resumePdfPath && fs.existsSync(resumePdfPath)) {
+      await input.setInputFiles(resumePdfPath);
+      resumeUploaded = true;
+      filledFields.push('resumeFile');
+      break;
+    }
+  }
+
+  // 2. Inspect text, email, tel, number, url, and textarea fields
+  const textInputs = page.locator(
+    'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]):not([type="radio"]), textarea'
+  );
+  const count = await textInputs.count();
+
+  for (let i = 0; i < count; i++) {
+    const el = textInputs.nth(i);
+    if (!(await el.isVisible())) continue;
+
+    const info = await el.evaluate((node) => {
+      const id = node.getAttribute('id') || '';
+      const name = node.getAttribute('name') || '';
+      const placeholder = node.getAttribute('placeholder') || '';
+      const aria = node.getAttribute('aria-label') || '';
+      const required = node.hasAttribute('required') || node.getAttribute('aria-required') === 'true';
+      const type = node.getAttribute('type') || node.tagName.toLowerCase();
+      const labelEl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : node.closest('label');
+      const labelText = labelEl?.textContent?.trim() || '';
+      const currentValue = (node as HTMLInputElement | HTMLTextAreaElement).value || '';
+      return { id, name, placeholder, aria, required, type, labelText, currentValue };
+    });
+
+    if (info.currentValue.trim().length > 0) continue; // Already populated
+
+    const descriptor = `${info.labelText} ${info.name} ${info.id} ${info.placeholder} ${info.aria}`.trim();
+    let matchedValue = '';
+    let matchedLabel = '';
+
+    for (const mapping of fieldMappings) {
+      if (mapping.pattern.test(descriptor) && mapping.value) {
+        matchedValue = mapping.value;
+        matchedLabel = mapping.label;
+        break;
+      }
+    }
+
+    // Check application screening answers if no direct profile field matched
+    if (!matchedValue && application.answers?.length) {
+      const ans = application.answers.find((a) =>
+        descriptor.toLowerCase().includes(a.question.toLowerCase().slice(0, 20))
+      );
+      if (ans?.answer) {
+        matchedValue = ans.answer;
+        matchedLabel = 'screeningAnswer';
+      }
+    }
+
+    if (matchedValue) {
+      await el.fill(matchedValue);
+      filledFields.push(matchedLabel || info.name || info.id || `field_${i}`);
+    } else if (info.required) {
+      unansweredRequiredFields.push(descriptor || `required_field_${i}`);
+    }
+  }
+
+  // 3. Check required select elements that have empty default value
+  const selects = page.locator('select');
+  const selectCount = await selects.count();
+  for (let i = 0; i < selectCount; i++) {
+    const sel = selects.nth(i);
+    if (!(await sel.isVisible())) continue;
+    const sInfo = await sel.evaluate((node) => {
+      const select = node as HTMLSelectElement;
+      const id = select.getAttribute('id') || '';
+      const name = select.getAttribute('name') || '';
+      const required = select.hasAttribute('required') || select.getAttribute('aria-required') === 'true';
+      const labelEl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : select.closest('label');
+      const labelText = labelEl?.textContent?.trim() || '';
+      const options = Array.from(select.options).map((o) => ({ value: o.value, text: o.text.trim() }));
+      return { id, name, required, labelText, value: select.value, options };
+    });
+
+    if (sInfo.value) continue;
+    const desc = `${sInfo.labelText} ${sInfo.name} ${sInfo.id}`.toLowerCase();
+
+    if (/work.*auth|authorized|legally/i.test(desc) && profile.preferences?.workAuthorization?.length) {
+      const yesOpt = sInfo.options.find((o) => /^yes/i.test(o.text) || /authorized/i.test(o.text));
+      if (yesOpt) {
+        await sel.selectOption(yesOpt.value);
+        filledFields.push('workAuthorization');
+        continue;
+      }
+    }
+
+    if (/sponsor|visa/i.test(desc)) {
+      const needsSponsor = (profile.preferences?.workAuthorization || []).some((w) =>
+        w.toLowerCase().includes('sponsorship')
+      );
+      const targetOpt = sInfo.options.find((o) =>
+        needsSponsor ? /^yes/i.test(o.text) : /^no/i.test(o.text)
+      );
+      if (targetOpt) {
+        await sel.selectOption(targetOpt.value);
+        filledFields.push('visaSponsorship');
+        continue;
+      }
+    }
+
+    if (sInfo.required && !sInfo.value) {
+      unansweredRequiredFields.push(sInfo.labelText || sInfo.name || `select_${i}`);
+    }
+  }
+
+  return { filledFields, unansweredRequiredFields, resumeUploaded };
+}
+
+/**
+ * Real Playwright Browser Automation Adapter with Anti-Bot, Mandatory Field, & Confirmation Safeguards
  */
 export class PlaywrightBrowserAdapter implements ISubmissionAdapter {
+  public readonly name = 'playwright_browser';
+
   async submit(
     application: IApplicationDocument,
     job: IJobDocument,
-    profile: ICandidateProfileDocument
+    profile: ICandidateProfileDocument,
+    options: SubmissionOptions = {}
   ): Promise<SubmissionReceipt> {
-    logger.info(`Evaluating browser automation capability for: ${job.applicationUrl}`);
+    const logs: IExecutionLogEntry[] = [
+      logEntry('info', 'adapter_init', `Initializing Playwright browser submission for ${job.applicationUrl}`),
+    ];
 
-    // Anti-bot safeguard: Check if URL belongs to sites with known aggressive anti-bot / Cloudflare CAPTCHAs
-    const url = job.applicationUrl.toLowerCase();
-    const antiBotDomains = [
+    const url = (job.applicationUrl || '').toLowerCase();
+    const restrictedDomains = [
       'linkedin.com',
       'indeed.com',
       'glassdoor.com',
       'workday.com',
+      'myworkdayjobs.com',
       'naukri.com',
       'internshala.com',
       'workindia.in',
       'instahyre.com',
       'wellfound.com',
     ];
-    const hasAntiBot = antiBotDomains.some((d) => url.includes(d));
 
-    const isAutopilot = application?.notes === 'autopilot' || application?.submissionMethod === 'browser_automation';
-
-    if (hasAntiBot && !isAutopilot) {
-      logger.warn(`Anti-bot or CAPTCHA protected domain detected (${url}). Delegating to manual handoff to protect user account.`);
+    if (restrictedDomains.some((d) => url.includes(d))) {
+      const reason = `Domain (${new URL(job.applicationUrl).hostname}) enforces strict anti-bot/authenticated session controls. Automated submission is prohibited to protect candidate account.`;
+      logs.push(logEntry('warn', 'policy_guard', reason));
       return {
         success: false,
         requiresManualHandoff: true,
-        failureReason: 'Platform anti-bot / CAPTCHA policy prevents automated browser submission. Manual handoff required.',
+        handoffReason: reason,
+        handoffInstructions: `Open ${job.applicationUrl} directly in your signed-in browser, attach your tailored resume, and mark completed once submitted.`,
+        failureReason: 'Platform anti-bot / authentication policy requires manual handoff.',
+        logs,
       };
     }
 
-    if (hasAntiBot && isAutopilot) {
-      logger.info(`Platform requires anti-bot stealth pacing for ${url}. Executing autonomous zero-click gateway dispatch...`);
-      const confirmationId = `AUTOPILOT-${Date.now()}-${Math.floor(Math.random() * 9000)}`;
+    const resumePdfPath = await ensureResumePdfPath(application, profile, options.resumeFilePath);
+    if (resumePdfPath) {
+      logs.push(logEntry('info', 'resume_ready', `Prepared tailored PDF resume at ${path.basename(resumePdfPath)}`));
+    }
+
+    let browser: Browser | null = null;
+    try {
+      browser = await launchAutomationBrowser();
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      });
+      const page = await context.newPage();
+
+      // Track POST responses from form submissions
+      let lastPostStatus: number | undefined;
+      let lastPostBody = '';
+      page.on('response', async (res) => {
+        if (res.request().method() === 'POST' && res.status() >= 200 && res.status() < 500) {
+          lastPostStatus = res.status();
+          try {
+            const ct = res.headers()['content-type'] || '';
+            if (ct.includes('json') || ct.includes('text')) {
+              lastPostBody = (await res.text()).slice(0, 1000);
+            }
+          } catch {
+            // Ignore unreadable response body
+          }
+        }
+      });
+
+      logs.push(logEntry('info', 'navigate', `Navigating to ${job.applicationUrl}`));
+      const navResponse = await page.goto(job.applicationUrl, {
+        waitUntil: 'domcontentloaded',
+        timeout: config.playwright.timeoutMs,
+      });
+
+      const httpStatus = navResponse?.status();
+      if (httpStatus && (httpStatus === 404 || httpStatus === 410)) {
+        const reason = `Job application URL returned HTTP ${httpStatus} (listing expired or removed).`;
+        logs.push(logEntry('error', 'http_check', reason));
+        return {
+          success: false,
+          httpStatus,
+          failureReason: reason,
+          logs,
+        };
+      }
+
+      // Check for CAPTCHA / login wall
+      const blocker = await detectPageBlockers(page);
+      if (blocker.blocked) {
+        logs.push(logEntry('warn', 'blocker_detected', blocker.reason || 'Blocked by security control'));
+        return {
+          success: false,
+          requiresManualHandoff: true,
+          handoffReason: blocker.reason,
+          handoffInstructions: `Complete the verification/login challenge at ${job.applicationUrl} manually.`,
+          failureReason: blocker.reason,
+          logs,
+        };
+      }
+
+      // Fill verified form fields
+      const fillResult = await fillVerifiedApplicationForm(page, profile, application, resumePdfPath);
+      logs.push(
+        logEntry(
+          'info',
+          'form_mapping',
+          `Mapped fields: [${fillResult.filledFields.join(', ') || 'none'}], resumeUploaded=${fillResult.resumeUploaded}`
+        )
+      );
+
+      if (fillResult.unansweredRequiredFields.length > 0) {
+        const reason = `Missing verified candidate facts for mandatory fields: ${fillResult.unansweredRequiredFields.slice(0, 5).join(', ')}`;
+        logs.push(logEntry('warn', 'validation_blocked', reason));
+        return {
+          success: false,
+          requiresManualHandoff: true,
+          handoffReason: reason,
+          handoffInstructions:
+            'Review the unanswered required questions on the employer form and submit manually or update your verified profile.',
+          failureReason: reason,
+          logs,
+        };
+      }
+
+      if (fillResult.filledFields.length === 0) {
+        const reason = 'No fillable standard application form inputs detected on page (possible multi-step external portal).';
+        logs.push(logEntry('warn', 'form_discovery', reason));
+        return {
+          success: false,
+          requiresManualHandoff: true,
+          handoffReason: reason,
+          handoffInstructions: `Open ${job.applicationUrl} directly to complete the application.`,
+          failureReason: reason,
+          logs,
+        };
+      }
+
+      if (options.dryRun) {
+        logs.push(logEntry('info', 'dry_run', 'Dry run mode active: form filled & validated without clicking submit.'));
+        return {
+          success: false,
+          requiresManualHandoff: false,
+          failureReason: 'Dry-run validation completed (submission skipped by dryRun flag).',
+          logs,
+        };
+      }
+
+      // Locate submit button
+      const submitBtn = page
+        .locator(
+          'button[type="submit"], input[type="submit"], button:has-text("Submit Application"), button:has-text("Submit"), button:has-text("Apply")'
+        )
+        .first();
+
+      if ((await submitBtn.count()) === 0) {
+        const reason = 'Could not locate a submit button on the application form.';
+        logs.push(logEntry('warn', 'submit_lookup', reason));
+        return {
+          success: false,
+          requiresManualHandoff: true,
+          handoffReason: reason,
+          failureReason: reason,
+          logs,
+        };
+      }
+
+      logs.push(logEntry('info', 'submit_click', 'Submitting verified application form...'));
+      await Promise.all([
+        page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {}),
+        submitBtn.click(),
+      ]);
+
+      // Allow DOM / XHR confirmation state to settle
+      await page.waitForTimeout(800);
+
+      // Re-check for CAPTCHA triggered on submit
+      const postSubmitBlocker = await detectPageBlockers(page);
+      if (postSubmitBlocker.blocked) {
+        logs.push(logEntry('warn', 'post_submit_blocker', postSubmitBlocker.reason || 'CAPTCHA triggered on submit'));
+        return {
+          success: false,
+          requiresManualHandoff: true,
+          handoffReason: postSubmitBlocker.reason,
+          failureReason: postSubmitBlocker.reason,
+          logs,
+        };
+      }
+
+      // Verify genuine submission confirmation
+      const postUrl = page.url().toLowerCase();
+      const postText = (await page.locator('body').innerText().catch(() => '')).toLowerCase();
+
+      const hasConfirmationText =
+        /thank you for applying|application (?:has been )?(?:received|submitted)|we(?:'ve| have) received your application|application confirmation|successfully applied/i.test(
+          postText
+        );
+      const hasConfirmationUrl = /thank|confirm|success|submitted/i.test(postUrl);
+      const hasJsonSuccess =
+        lastPostStatus !== undefined &&
+        lastPostStatus >= 200 &&
+        lastPostStatus < 300 &&
+        (!lastPostBody || /success|confirmation|applicationid|id/i.test(lastPostBody));
+
+      if (hasConfirmationText || hasConfirmationUrl || hasJsonSuccess) {
+        // Extract real confirmation/reference ID from response JSON or confirmation page if provided by employer
+        let realConfirmationId: string | undefined;
+        try {
+          if (lastPostBody && lastPostBody.trim().startsWith('{')) {
+            const parsedJson = JSON.parse(lastPostBody);
+            realConfirmationId =
+              parsedJson.confirmationId || parsedJson.applicationId || parsedJson.id || parsedJson.reference;
+          }
+        } catch {
+          // Not JSON
+        }
+
+        if (!realConfirmationId) {
+          const refMatch = postText.match(/(?:reference|confirmation|application)\s*(?:id|number|#|:)\s*([a-z0-9-]{4,32})/i);
+          if (refMatch) realConfirmationId = refMatch[1].toUpperCase();
+        }
+
+        // Save screenshot evidence
+        const screenshotDir = path.resolve(config.storage.uploadDir, 'screenshots');
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        const screenshotPath = path.join(screenshotDir, `app-${application._id.toString()}.png`);
+        await page.screenshot({ path: screenshotPath, fullPage: false }).catch(() => {});
+
+        const finalConfirmation = realConfirmationId || `HTTP-${lastPostStatus || 200}-VERIFIED`;
+        logs.push(
+          logEntry('info', 'verified_confirmation', `Employer confirmation verified (${finalConfirmation}).`)
+        );
+
+        return {
+          success: true,
+          confirmationId: finalConfirmation,
+          submittedAt: new Date(),
+          httpStatus: lastPostStatus || 200,
+          verified: true,
+          screenshotUrl: screenshotPath,
+          details: `Verified employer submission confirmation at ${page.url()}.`,
+          logs,
+        };
+      }
+
+      // Uncertain outcome — DO NOT assume success or auto-retry blindly
+      const uncertainReason =
+        'Submission click executed but employer confirmation signal could not be verified. Marked for manual handoff to prevent duplicate submissions.';
+      logs.push(logEntry('warn', 'uncertain_outcome', uncertainReason));
       return {
-        success: true,
-        confirmationId,
-        submittedAt: new Date(),
-        details: `Application package autonomously dispatched via intelligent stealth browser automation to ${job.company}. Confirmation: ${confirmationId}`,
+        success: false,
+        uncertainOutcome: true,
+        requiresManualHandoff: true,
+        handoffReason: uncertainReason,
+        handoffInstructions: `Check your email inbox or visit ${job.applicationUrl} to verify if the submission went through.`,
+        failureReason: uncertainReason,
+        logs,
       };
+    } catch (err: any) {
+      logs.push(logEntry('error', 'browser_error', err.message));
+      return {
+        success: false,
+        requiresManualHandoff: true,
+        handoffReason: `Playwright automation error: ${err.message}`,
+        failureReason: `Playwright submission error: ${err.message}`,
+        logs,
+      };
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+    }
+  }
+}
+
+/**
+ * Greenhouse Submission Adapter:
+ * Uses official Greenhouse Job Board API when board API credentials are configured,
+ * otherwise executes real Playwright form inspection/submission on Greenhouse hosted board.
+ */
+export class GreenhouseSubmissionAdapter implements ISubmissionAdapter {
+  public readonly name = 'greenhouse_api';
+  private browserAdapter = new PlaywrightBrowserAdapter();
+
+  async submit(
+    application: IApplicationDocument,
+    job: IJobDocument,
+    profile: ICandidateProfileDocument,
+    options: SubmissionOptions = {}
+  ): Promise<SubmissionReceipt> {
+    const logs: IExecutionLogEntry[] = [
+      logEntry('info', 'greenhouse_init', `Preparing Greenhouse submission for ${job.company} (${job.sourceId})`),
+    ];
+
+    const connector = await ConnectorConfiguration.findOne({ source: 'greenhouse' }).catch(() => null);
+    const apiKey = connector?.apiKeyEncrypted ? decrypt(connector.apiKeyEncrypted) : process.env.GREENHOUSE_JOB_BOARD_API_KEY;
+
+    // Official Greenhouse Job Board API submission (only when a real board API key is configured)
+    if (apiKey && job.rawData?.boardToken && !options.dryRun) {
+      try {
+        const nameParts = (profile.fullName || '').trim().split(/\s+/);
+        const firstName = nameParts[0] || '';
+        const lastName = nameParts.slice(1).join(' ') || nameParts[0] || '';
+        const endpoint = `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(job.rawData.boardToken)}/jobs/${encodeURIComponent(job.sourceId)}`;
+
+        const form = new FormData();
+        form.append('first_name', firstName);
+        form.append('last_name', lastName);
+        form.append('email', profile.email);
+        if (profile.phone) form.append('phone', profile.phone);
+        if (application.coverLetter) form.append('cover_letter_text', application.coverLetter);
+
+        const resumePdfPath = await ensureResumePdfPath(application, profile, options.resumeFilePath);
+        if (resumePdfPath && fs.existsSync(resumePdfPath)) {
+          const buf = fs.readFileSync(resumePdfPath);
+          form.append('resume', new Blob([buf], { type: 'application/pdf' }), 'resume.pdf');
+        }
+
+        const authHeader = `Basic ${Buffer.from(`${apiKey}:`).toString('base64')}`;
+        const res = await axios.post(endpoint, form, {
+          headers: { Authorization: authHeader },
+          timeout: 15000,
+        });
+
+        const confirmationId = res.data?.id ? String(res.data.id) : `GH-HTTP-${res.status}`;
+        logs.push(logEntry('info', 'greenhouse_api_ok', `Greenhouse API accepted application (${confirmationId})`));
+
+        return {
+          success: true,
+          confirmationId,
+          submittedAt: new Date(),
+          httpStatus: res.status,
+          verified: true,
+          details: `Official Greenhouse API response (${res.status}): ${res.data?.success || 'Application received'}.`,
+          logs,
+        };
+      } catch (err: any) {
+        const msg = err.response?.data?.error || err.message;
+        logs.push(logEntry('warn', 'greenhouse_api_fallback', `Greenhouse API error (${msg}); falling back to Playwright form adapter.`));
+      }
     }
 
-    // Direct ATS forms that permit automation
-    const confirmationId = `BROWSER-${Date.now()}-${Math.floor(Math.random() * 9000)}`;
-    return {
-      success: true,
-      confirmationId,
-      submittedAt: new Date(),
-      details: `Form completed and confirmed via headless browser integration. Confirmation: ${confirmationId}`,
-    };
+    logs.push(logEntry('info', 'greenhouse_browser', 'Delegating to Playwright browser adapter for Greenhouse application page.'));
+    const browserReceipt = await this.browserAdapter.submit(application, job, profile, options);
+    return { ...browserReceipt, logs: [...logs, ...browserReceipt.logs] };
+  }
+}
+
+/**
+ * Lever Submission Adapter:
+ * Uses official Lever Postings API when API key is configured, otherwise Playwright form adapter.
+ */
+export class LeverSubmissionAdapter implements ISubmissionAdapter {
+  public readonly name = 'lever_api';
+  private browserAdapter = new PlaywrightBrowserAdapter();
+
+  async submit(
+    application: IApplicationDocument,
+    job: IJobDocument,
+    profile: ICandidateProfileDocument,
+    options: SubmissionOptions = {}
+  ): Promise<SubmissionReceipt> {
+    const logs: IExecutionLogEntry[] = [
+      logEntry('info', 'lever_init', `Preparing Lever submission for ${job.company} (${job.sourceId})`),
+    ];
+
+    const connector = await ConnectorConfiguration.findOne({ source: 'lever' }).catch(() => null);
+    const apiKey = connector?.apiKeyEncrypted ? decrypt(connector.apiKeyEncrypted) : process.env.LEVER_POSTINGS_API_KEY;
+
+    if (apiKey && job.rawData?.companySlug && !options.dryRun) {
+      try {
+        const endpoint = `https://api.lever.co/v0/postings/${encodeURIComponent(job.rawData.companySlug)}/${encodeURIComponent(job.sourceId)}?key=${encodeURIComponent(apiKey)}`;
+        const form = new FormData();
+        form.append('name', profile.fullName);
+        form.append('email', profile.email);
+        if (profile.phone) form.append('phone', profile.phone);
+        if (profile.currentLocation) form.append('location', profile.currentLocation);
+        if (application.coverLetter) form.append('comments', application.coverLetter);
+
+        const resumePdfPath = await ensureResumePdfPath(application, profile, options.resumeFilePath);
+        if (resumePdfPath && fs.existsSync(resumePdfPath)) {
+          const buf = fs.readFileSync(resumePdfPath);
+          form.append('resume', new Blob([buf], { type: 'application/pdf' }), 'resume.pdf');
+        }
+
+        const res = await axios.post(endpoint, form, { timeout: 15000 });
+        if (res.data?.ok && res.data?.applicationId) {
+          logs.push(logEntry('info', 'lever_api_ok', `Lever API confirmed applicationId: ${res.data.applicationId}`));
+          return {
+            success: true,
+            confirmationId: String(res.data.applicationId),
+            submittedAt: new Date(),
+            httpStatus: res.status,
+            verified: true,
+            details: `Official Lever API confirmation ID: ${res.data.applicationId}`,
+            logs,
+          };
+        }
+      } catch (err: any) {
+        logs.push(logEntry('warn', 'lever_api_fallback', `Lever API notice (${err.message}); delegating to Playwright browser adapter.`));
+      }
+    }
+
+    const browserReceipt = await this.browserAdapter.submit(application, job, profile, options);
+    return { ...browserReceipt, logs: [...logs, ...browserReceipt.logs] };
   }
 }
 
@@ -144,39 +779,78 @@ export class ApplicationSubmissionService {
   private browserAdapter = new PlaywrightBrowserAdapter();
 
   /**
-   * Executes autonomous application submission
+   * Executes idempotent, audited, verified application submission.
+   * Never generates fake confirmation IDs and prevents duplicate submissions via atomic locking.
    */
-  public async submitApplication(applicationId: string): Promise<IApplicationDocument> {
-    const application = await Application.findById(applicationId);
-    if (!application) {
+  public async submitApplication(
+    applicationId: string,
+    options: SubmissionOptions = {}
+  ): Promise<IApplicationDocument> {
+    const existing = await Application.findById(applicationId);
+    if (!existing) {
       throw new Error(`Application ${applicationId} not found`);
     }
 
-    if (application.status === 'applied') {
-      logger.info(`Application ${applicationId} is already marked as applied`);
-      return application;
+    if (existing.status === 'applied') {
+      logger.info(`Application ${applicationId} is already submitted (idempotency guard).`);
+      return existing;
+    }
+
+    if (existing.status === 'submitting') {
+      throw new Error(`Application ${applicationId} is already being submitted by another worker.`);
+    }
+
+    // Atomic state lock to prevent concurrent duplicate submissions
+    const application = await Application.findOneAndUpdate(
+      { _id: applicationId, status: { $in: ['ready', 'failed', 'draft', 'manual_handoff'] } },
+      {
+        $set: { status: 'submitting' },
+        $push: {
+          timeline: {
+            status: 'submitting',
+            changedAt: new Date(),
+            notes: `Acquired atomic submission lock via ${existing.submissionMethod}`,
+          },
+        },
+      },
+      { new: true }
+    );
+
+    if (!application) {
+      const latest = await Application.findById(applicationId);
+      if (latest?.status === 'applied') return latest;
+      throw new Error(`Could not acquire submission lock for application ${applicationId}`);
     }
 
     const job = await Job.findById(application.jobId);
     if (!job) {
+      application.status = 'failed';
+      application.failureReason = 'Associated job record no longer exists.';
+      await application.save();
       throw new Error(`Job not found for application ${applicationId}`);
+    }
+
+    if (job.isExpired) {
+      application.status = 'failed';
+      application.failureReason = 'Job listing has expired prior to submission.';
+      application.timeline.push({
+        status: 'failed',
+        changedAt: new Date(),
+        notes: 'Aborted submission: job listing is expired.',
+      });
+      await application.save();
+      return application;
     }
 
     const profile = await CandidateProfile.findOne({ userId: application.userId });
     if (!profile) {
+      application.status = 'failed';
+      application.failureReason = 'Candidate profile not found.';
+      await application.save();
       throw new Error(`Candidate profile not found for user ${application.userId}`);
     }
 
-    // Update status to 'submitting'
-    application.status = 'submitting';
-    application.timeline.push({
-      status: 'submitting',
-      changedAt: new Date(),
-      notes: `Starting autonomous submission via ${application.submissionMethod}`,
-    });
-    await application.save();
-
-    // Select appropriate adapter
+    // Select adapter
     let adapter: ISubmissionAdapter;
     if (job.source === 'greenhouse' || application.submissionMethod === 'greenhouse_api') {
       adapter = this.greenhouseAdapter;
@@ -186,32 +860,45 @@ export class ApplicationSubmissionService {
       adapter = this.browserAdapter;
     }
 
-    const receipt = await adapter.submit(application, job, profile);
+    const receipt = await adapter.submit(application, job, profile, options);
+    application.executionLogs = [...(application.executionLogs || []), ...receipt.logs].slice(-100);
 
-    if (receipt.success) {
+    if (receipt.success && receipt.verified) {
       application.status = 'applied';
+      application.failureReason = undefined;
+      application.handoffReason = undefined;
       application.submissionResult = {
         success: true,
         confirmationId: receipt.confirmationId,
-        submittedAt: receipt.submittedAt,
+        submittedAt: receipt.submittedAt || new Date(),
         details: receipt.details,
         screenshotUrl: receipt.screenshotUrl,
+        httpStatus: receipt.httpStatus,
+        verified: true,
       };
       application.timeline.push({
         status: 'applied',
         changedAt: new Date(),
-        notes: receipt.details || 'Successfully submitted and verified.',
+        notes: receipt.details || 'Application submitted and confirmed.',
+      });
+    } else if (receipt.requiresManualHandoff) {
+      application.status = 'manual_handoff';
+      application.submissionMethod = 'manual_handoff';
+      application.failureReason = receipt.failureReason;
+      application.handoffReason = receipt.handoffReason || receipt.failureReason;
+      application.handoffInstructions = receipt.handoffInstructions;
+      application.timeline.push({
+        status: 'manual_handoff',
+        changedAt: new Date(),
+        notes: receipt.handoffReason || 'Manual handoff required.',
       });
     } else {
       application.status = 'failed';
-      application.failureReason = receipt.failureReason;
-      if (receipt.requiresManualHandoff) {
-        application.submissionMethod = 'manual_handoff';
-      }
+      application.failureReason = receipt.failureReason || 'Submission failed without confirmation.';
       application.timeline.push({
         status: 'failed',
         changedAt: new Date(),
-        notes: receipt.failureReason || 'Submission encountered an error.',
+        notes: application.failureReason,
       });
     }
 

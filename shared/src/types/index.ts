@@ -94,6 +94,8 @@ export interface ICandidateProfile {
 export type JobSource =
   | 'greenhouse'
   | 'lever'
+  | 'ashby'
+  | 'workable'
   | 'remotive'
   | 'linkedin'
   | 'wellfound'
@@ -118,6 +120,8 @@ export type JobSource =
   | 'manual'
   | 'licensed_api';
 
+export type ListingStatus = 'active' | 'expired' | 'unverified';
+
 export interface INormalizedJob {
   id?: string;
   sourceId: string;
@@ -130,6 +134,7 @@ export interface INormalizedJob {
   workplaceType: WorkplaceType;
   employmentType: EmploymentType;
   experienceLevel: ExperienceLevel;
+  experienceRequirement?: string;
   salaryMin?: number;
   salaryMax?: number;
   salaryCurrency?: string;
@@ -138,6 +143,7 @@ export interface INormalizedJob {
   skillsRequired: string[];
   benefits?: string[];
   applicationUrl: string;
+  applicationMethod?: SubmissionMethod | 'external_redirect';
   companyLinkedinUrl?: string;
   companyWebsite?: string;
   companyPhone?: string;
@@ -145,7 +151,10 @@ export interface INormalizedJob {
   contactEmail?: string;
   duplicateHash: string;
   isExpired: boolean;
+  listingStatus?: ListingStatus;
+  postingDate?: string;
   discoveredAt: string;
+  lastVerifiedAt?: string;
   expiresAt?: string;
   rawData?: Record<string, any>;
   embedding?: number[];
@@ -196,6 +205,7 @@ export type ApplicationStatus =
   | 'submitting'
   | 'applied'
   | 'failed'
+  | 'manual_handoff'
   | 'under_review'
   | 'interview'
   | 'rejected'
@@ -205,10 +215,19 @@ export type ApplicationStatus =
 export type SubmissionMethod =
   | 'greenhouse_api'
   | 'lever_api'
+  | 'ashby_api'
+  | 'workable_api'
   | 'ats_official'
   | 'playwright_browser'
   | 'browser_automation'
   | 'manual_handoff';
+
+export interface IExecutionLogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  step: string;
+  message: string;
+}
 
 export interface IApplicationAnswer {
   question: string;
@@ -223,6 +242,7 @@ export interface IApplicationPackage {
   userId: string;
   organizationId?: string;
   jobId: string;
+  idempotencyKey?: string;
   tailoredResumeId?: string;
   tailoredResumeContent?: string;
   coverLetter: string;
@@ -235,8 +255,13 @@ export interface IApplicationPackage {
     submittedAt?: string;
     details?: string;
     screenshotUrl?: string;
+    httpStatus?: number;
+    verified?: boolean;
   };
   failureReason?: string;
+  handoffReason?: string;
+  handoffInstructions?: string;
+  executionLogs?: IExecutionLogEntry[];
   isFactuallyVerified: boolean;
   createdAt: string;
   updatedAt: string;
@@ -302,6 +327,13 @@ export interface IExtractedInterviewDetails {
   notes?: string;
 }
 
+export interface IWorkingHoursConfig {
+  enabled: boolean;
+  startHour: number; // 0-23
+  endHour: number;   // 0-23
+  timezone: string;
+}
+
 export interface IAutomationSettings {
   userId: string;
   organizationId?: string;
@@ -313,6 +345,8 @@ export interface IAutomationSettings {
   dailyWhatsAppLimit: number;
   scoringWeights: IScoringWeights;
   allowedWorkplaceTypes: WorkplaceType[];
+  approvedSources?: JobSource[];
+  workingHours?: IWorkingHoursConfig;
   sendRecruiterOutreach: boolean;
   sendWhatsAppAlerts: boolean;
   sendEmailAlerts?: boolean;
@@ -322,27 +356,36 @@ export interface IAutomationSettings {
 
 export type QueueName =
   | 'job-discovery'
+  | 'job-verification'
   | 'resume-processing'
   | 'job-matching'
+  | 'cover-letter-generation'
+  | 'application-preparation'
   | 'application-generation'
   | 'application-submission'
   | 'recruiter-discovery'
   | 'email-outreach'
   | 'whatsapp-outreach'
   | 'email-monitoring'
+  | 'interview-detection'
   | 'application-tracking'
   | 'notifications'
   | 'analytics';
 
 export interface IDashboardMetrics {
   jobsDiscovered: number;
+  verifiedActiveJobs: number;
   eligibleJobs: number;
   strongMatches: number;
   applicationsSubmitted: number;
+  applicationsAwaitingResponse: number;
   failedSubmissions: number;
+  pendingManualHandoffs: number;
+  rejections: number;
   recruiterEmailsSent: number;
   whatsAppMessagesSent: number;
   repliesReceived: number;
   interviewsScheduled: number;
   offersReceived: number;
+  applicationSuccessRate: number;
 }

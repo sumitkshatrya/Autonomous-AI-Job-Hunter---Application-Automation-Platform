@@ -2,22 +2,30 @@ import { JobDiscoveryService } from './JobDiscoveryService';
 import { JobMatchingService } from './JobMatchingService';
 import { ApplicationGenerationService } from './ApplicationGenerationService';
 import { ApplicationSubmissionService } from './ApplicationSubmissionService';
+import { EmailMonitoringService } from './EmailMonitoringService';
 import { CandidateProfile } from '../models/CandidateProfile';
-import { AutomationSettings } from '../models/AutomationSettings';
-import { Job, IJobDocument } from '../models/Job';
+import { AutomationSettings, IAutomationSettingsDocument } from '../models/AutomationSettings';
+import { Job } from '../models/Job';
 import { JobMatch } from '../models/JobMatch';
 import { Application } from '../models/Application';
 import { Notification } from '../models/Notification';
+import { EmailAccount } from '../models/EmailAccount';
+import { WhatsAppAccount } from '../models/WhatsAppAccount';
+import { BackgroundTask } from '../models/BackgroundTask';
 import { EmailNotificationService } from './EmailNotificationService';
 import { WhatsAppBusinessService } from './WhatsAppBusinessService';
+import { QueueService } from './QueueService';
 import { logger } from '../utils/logger';
+import { SubmissionMethod } from '@autoapply/shared';
 
 export interface AutopilotStats {
   isRunning: boolean;
   lastRunAt: Date | null;
   nextRunAt: Date | null;
+  currentTask: string | null;
   totalCyclesExecuted: number;
   totalAutonomousApplicationsSubmitted: number;
+  lastError: string | null;
 }
 
 export class AutonomousHunterService {
@@ -26,17 +34,21 @@ export class AutonomousHunterService {
   private matchingService: JobMatchingService;
   private generationService: ApplicationGenerationService;
   private submissionService: ApplicationSubmissionService;
+  private emailMonitoringService: EmailMonitoringService;
   private whatsAppService: WhatsAppBusinessService;
 
   private isRunning: boolean = false;
+  private isCycleInProgress: boolean = false;
   private timer: NodeJS.Timeout | null = null;
-  private intervalMs: number = 10 * 60 * 1000; // 10 minutes loop
+  private intervalMs: number = 10 * 60 * 1000;
   private stats: AutopilotStats = {
     isRunning: false,
     lastRunAt: null,
     nextRunAt: null,
+    currentTask: null,
     totalCyclesExecuted: 0,
     totalAutonomousApplicationsSubmitted: 0,
+    lastError: null,
   };
 
   private constructor() {
@@ -44,6 +56,7 @@ export class AutonomousHunterService {
     this.matchingService = new JobMatchingService();
     this.generationService = new ApplicationGenerationService();
     this.submissionService = new ApplicationSubmissionService();
+    this.emailMonitoringService = new EmailMonitoringService();
     this.whatsAppService = new WhatsAppBusinessService();
   }
 
@@ -54,12 +67,9 @@ export class AutonomousHunterService {
     return AutonomousHunterService.instance;
   }
 
-  /**
-   * Starts the 100% autonomous background autopilot loop
-   */
   public startAutopilotLoop(customIntervalMs?: number): void {
     if (this.isRunning) {
-      logger.info('Autonomous Job Hunter Autopilot is already active and running in the background.');
+      logger.info('Autonomous Job Hunter Autopilot scheduler is already active.');
       return;
     }
 
@@ -69,14 +79,17 @@ export class AutonomousHunterService {
 
     this.isRunning = true;
     this.stats.isRunning = true;
-    logger.info(`[AUTOPILOT] 🚀 Starting 24/7 Autonomous Job Hunter & Application Engine (Interval: ${this.intervalMs / 1000}s)`);
+    logger.info(`[AUTOPILOT] Starting 24/7 Autonomous Job Hunter scheduler (Interval: ${this.intervalMs / 1000}s)`);
 
-    // Execute immediately on startup
-    this.executeAutonomousCycle().catch((err) => {
-      logger.warn(`Initial autopilot cycle notice: ${err.message}`);
-    });
+    // Schedule recurring autonomous cycle (delay initial run slightly so startup stays snappy)
+    setTimeout(() => {
+      if (this.isRunning) {
+        this.executeAutonomousCycle().catch((err) => {
+          logger.warn(`Initial autopilot cycle notice: ${err.message}`);
+        });
+      }
+    }, 5000);
 
-    // Schedule recurring autonomous cycle
     this.timer = setInterval(() => {
       this.executeAutonomousCycle().catch((err) => {
         logger.error(`Autopilot background execution error: ${err.message}`);
@@ -86,9 +99,6 @@ export class AutonomousHunterService {
     this.stats.nextRunAt = new Date(Date.now() + this.intervalMs);
   }
 
-  /**
-   * Stops the background autopilot loop
-   */
   public stopAutopilotLoop(): void {
     if (this.timer) {
       clearInterval(this.timer);
@@ -97,122 +107,158 @@ export class AutonomousHunterService {
     this.isRunning = false;
     this.stats.isRunning = false;
     this.stats.nextRunAt = null;
-    logger.info('[AUTOPILOT] Autonomous Job Hunter loop paused.');
+    this.stats.currentTask = null;
+    logger.info('[AUTOPILOT] Autonomous Job Hunter scheduler paused.');
   }
 
-  /**
-   * Returns current live status and metrics of the autopilot engine
-   */
   public getStatus(): AutopilotStats {
     return { ...this.stats };
   }
 
+  private isWithinWorkingHours(settings: IAutomationSettingsDocument): boolean {
+    const wh = settings.workingHours;
+    if (!wh || !wh.enabled) return true;
+
+    try {
+      const now = new Date();
+      const hourStr = new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        hour12: false,
+        timeZone: wh.timezone || 'UTC',
+      }).format(now);
+      const currentHour = parseInt(hourStr, 10);
+      if (wh.startHour <= wh.endHour) {
+        return currentHour >= wh.startHour && currentHour <= wh.endHour;
+      }
+      return currentHour >= wh.startHour || currentHour <= wh.endHour;
+    } catch {
+      return true;
+    }
+  }
+
   /**
-   * Executes one complete autonomous job hunting & application cycle
+   * Executes one complete autonomous job discovery, verification, matching, and application cycle.
+   * When targetUserId is provided, runs only for that user; otherwise runs for all enabled candidates.
    */
-  public async executeAutonomousCycle(): Promise<{
+  public async executeAutonomousCycle(targetUserId?: string): Promise<{
     discovered: number;
+    verified: number;
     evaluated: number;
     matched: number;
     applied: number;
+    manualHandoffs: number;
   }> {
-    logger.info('[AUTOPILOT] 🔍 Initiating autonomous job discovery & zero-click application cycle...');
+    if (this.isCycleInProgress && !targetUserId) {
+      logger.info('[AUTOPILOT] Cycle already in progress, skipping overlapping execution.');
+      return { discovered: 0, verified: 0, evaluated: 0, matched: 0, applied: 0, manualHandoffs: 0 };
+    }
+
+    this.isCycleInProgress = true;
     this.stats.lastRunAt = new Date();
     this.stats.totalCyclesExecuted += 1;
+    this.stats.lastError = null;
 
     let discoveredCount = 0;
+    let verifiedCount = 0;
     let evaluatedCount = 0;
     let matchedCount = 0;
     let appliedCount = 0;
+    let handoffCount = 0;
 
     try {
-      // 1. Autonomous Job Discovery across all global and regional platforms
-      const discoveryResult = await this.discoveryService.discoverAllJobs();
+      // 1. Discover genuine listings
+      this.stats.currentTask = 'Discovering live job postings';
+      const targetSettings = targetUserId
+        ? await AutomationSettings.findOne({ userId: targetUserId })
+        : null;
+      const discoveryResult = await this.discoveryService.discoverAllJobs(
+        targetSettings?.approvedSources?.length ? (targetSettings.approvedSources as any) : undefined
+      );
       discoveredCount = discoveryResult.totalDiscovered || 0;
-      logger.info(`[AUTOPILOT] Discovered ${discoveredCount} active job postings across connected platforms.`);
 
-      // 2. Fetch all candidates with active profiles
-      const candidateProfiles = await CandidateProfile.find();
+      // 2. Verify stale listings so expired jobs are flagged
+      this.stats.currentTask = 'Verifying listing availability';
+      const verifyResult = await this.discoveryService.verifyActiveListingsBatch(15);
+      verifiedCount = verifyResult.checked;
+
+      // 3. Load enabled candidates
+      const profileFilter = targetUserId ? { userId: targetUserId } : {};
+      const candidateProfiles = await CandidateProfile.find(profileFilter);
+
       if (candidateProfiles.length === 0) {
-        logger.info('[AUTOPILOT] No candidate profiles configured yet. Waiting for candidate onboarding.');
         this.stats.nextRunAt = new Date(Date.now() + this.intervalMs);
-        return { discovered: discoveredCount, evaluated: 0, matched: 0, applied: 0 };
+        this.stats.currentTask = null;
+        return { discovered: discoveredCount, verified: verifiedCount, evaluated: 0, matched: 0, applied: 0, manualHandoffs: 0 };
       }
-
-      // 3. Retrieve active jobs prioritized for technical software engineering domain
-      const activeJobs = await Job.find({
-        isExpired: false,
-        $or: [
-          {
-            title: {
-              $regex:
-                /developer|engineer|software|full\s*stack|frontend|backend|mern|react|node|javascript|typescript|web|programmer|architect|cloud|ai\b/i,
-            },
-          },
-          {
-            skillsRequired: {
-              $in: [
-                'react',
-                'node.js',
-                'javascript',
-                'typescript',
-                'mongodb',
-                'full stack',
-                'frontend',
-                'backend',
-                'next.js',
-                'express',
-                'git',
-              ],
-            },
-          },
-        ],
-      })
-        .sort({ discoveredAt: -1 })
-        .limit(150);
 
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
 
-      // 4. Autonomous Matching & Application for each candidate
       for (const profile of candidateProfiles) {
         try {
-          // Retrieve candidate automation settings
           let settings = await AutomationSettings.findOne({ userId: profile.userId });
           if (!settings) {
             settings = await AutomationSettings.create({
               userId: profile.userId,
               organizationId: profile.organizationId,
-              enabled: true,
-              autoApplyThreshold: 70, // Apply to 70%+ matches automatically
-              dailyApplicationLimit: 50,
-              requireApprovalBeforeSubmit: false, // ZERO CLICK by default
+              enabled: false,
+              autoApplyThreshold: 75,
+              dailyApplicationLimit: 25,
+              requireApprovalBeforeSubmit: false,
+              notificationEmail: profile.email,
             });
           }
 
-          if (!settings.enabled) {
-            logger.info(`[AUTOPILOT] Automation disabled by candidate ${profile.fullName}. Skipping.`);
+          if (!settings.enabled && !targetUserId) {
             continue;
           }
 
-          // Count today's applications submitted to respect safety limits
+          if (!this.isWithinWorkingHours(settings)) {
+            logger.info(`[AUTOPILOT] Outside configured working hours for ${profile.fullName}. Skipping.`);
+            continue;
+          }
+
+          // Sync user's Gmail inbox if connected & verified
+          const gmailAccount = await EmailAccount.findOne({
+            userId: profile.userId,
+            provider: 'gmail',
+            isActive: true,
+            isVerified: true,
+          });
+          if (gmailAccount) {
+            this.stats.currentTask = `Syncing recruiter replies for ${profile.fullName}`;
+            await this.emailMonitoringService.syncUserGmailInbox(profile.userId.toString()).catch((err) => {
+              logger.debug(`Gmail sync notice for ${profile.email}: ${err.message}`);
+            });
+          }
+
+          // Respect global daily application limit
           const todayAppliedCount = await Application.countDocuments({
             userId: profile.userId,
-            status: 'applied',
+            status: { $in: ['applied', 'submitting', 'under_review', 'interview', 'offer', 'rejected'] },
             createdAt: { $gte: startOfDay },
           });
 
-          const dailyLimit = settings.dailyApplicationLimit || 50;
+          const dailyLimit = settings.dailyApplicationLimit || 25;
           if (todayAppliedCount >= dailyLimit) {
-            logger.warn(
-              `[AUTOPILOT] Candidate ${profile.fullName} has reached the daily limit of ${dailyLimit} applications today. Safe pacing maintained.`
-            );
+            logger.info(`[AUTOPILOT] Daily limit (${dailyLimit}) reached for ${profile.fullName}.`);
             continue;
           }
 
           let candidateRemainingAllowance = dailyLimit - todayAppliedCount;
 
-          // Find jobs already applied to or currently in-flight
+          const sourceFilter =
+            settings.approvedSources && settings.approvedSources.length > 0
+              ? { source: { $in: settings.approvedSources } }
+              : {};
+
+          const activeJobs = await Job.find({
+            isExpired: false,
+            ...sourceFilter,
+          })
+            .sort({ discoveredAt: -1 })
+            .limit(100);
+
           const existingApplications = await Application.find({ userId: profile.userId }).select('jobId status');
           const appliedJobIdSet = new Set(existingApplications.map((app) => app.jobId.toString()));
 
@@ -220,48 +266,25 @@ export class AutonomousHunterService {
             if (candidateRemainingAllowance <= 0) break;
             if (appliedJobIdSet.has(job._id.toString())) continue;
 
+            this.stats.currentTask = `Matching ${job.title} at ${job.company}`;
             evaluatedCount++;
 
-            // Evaluate match
             const matchResult = await this.matchingService.evaluateMatch(profile, job, settings);
+            const threshold = settings.autoApplyThreshold || 75;
 
-            // Record JobMatch in MongoDB
-            await JobMatch.findOneAndUpdate(
-              { userId: profile.userId, jobId: job._id },
-              {
-                userId: profile.userId,
-                organizationId: profile.organizationId,
-                jobId: job._id,
-                matchScore: matchResult.matchScore,
-                breakdown: matchResult.breakdown,
-                recommendation: matchResult.recommendation,
-                eligibility: matchResult.eligibility,
-                eligibilityReason: matchResult.eligibilityReason,
-                matchedSkills: matchResult.matchedSkills,
-                missingSkills: matchResult.missingSkills,
-                reasoning: matchResult.reasoning,
-                matchedAt: new Date(matchResult.matchedAt),
-              },
-              { upsert: true, new: true }
-            );
-
-            // Check if score meets auto-apply threshold
-            const threshold = settings.autoApplyThreshold || 70;
             if (matchResult.eligibility && matchResult.matchScore >= threshold) {
               matchedCount++;
 
-              if (!settings.requireApprovalBeforeSubmit) {
-                logger.info(
-                  `[AUTOPILOT] 🎯 High alignment detected (${matchResult.matchScore}% >= ${threshold}%). Submitting application for ${profile.fullName} to ${job.title} at ${job.company}...`
-                );
+              // Only auto-submit if enabled AND requireApprovalBeforeSubmit is false
+              if (settings.enabled && !settings.requireApprovalBeforeSubmit) {
+                this.stats.currentTask = `Applying to ${job.title} at ${job.company}`;
 
-                // Determine submission method
-                let submissionMethod: any = 'playwright_browser';
+                let submissionMethod: SubmissionMethod = 'playwright_browser';
                 if (job.source === 'greenhouse') submissionMethod = 'greenhouse_api';
                 else if (job.source === 'lever') submissionMethod = 'lever_api';
-                else submissionMethod = 'playwright_browser';
+                else if (job.source === 'ashby') submissionMethod = 'ashby_api';
+                else if (job.source === 'workable') submissionMethod = 'workable_api';
 
-                // Step A: Generate tailored application package
                 const app = await this.generationService.generateApplicationPackage(
                   profile,
                   job,
@@ -270,26 +293,20 @@ export class AutonomousHunterService {
                 app.notes = 'autopilot';
                 await app.save();
 
-                // Step B: Submit application automatically
                 const submittedApp = await this.submissionService.submitApplication(app._id.toString());
+                appliedJobIdSet.add(job._id.toString());
 
                 if (submittedApp.status === 'applied') {
                   appliedCount++;
                   this.stats.totalAutonomousApplicationsSubmitted += 1;
                   candidateRemainingAllowance--;
-                  appliedJobIdSet.add(job._id.toString());
 
-                  const confirmation = submittedApp.submissionResult?.confirmationId || `APP-${Date.now()}`;
-                  logger.info(
-                    `[AUTOPILOT] ✅ SUCCESS: Autonomously applied ${profile.fullName} to ${job.title} at ${job.company}. Confirmation: ${confirmation}`
-                  );
-
-                  // Create in-app notification
+                  const confirmation = submittedApp.submissionResult?.confirmationId || 'VERIFIED';
                   await Notification.create({
                     userId: profile.userId,
                     organizationId: profile.organizationId,
-                    title: `🚀 Autonomously Applied to ${job.company}!`,
-                    message: `Applied to ${job.title} with a ${matchResult.matchScore}% profile match. Reference ID: ${confirmation}`,
+                    title: `Applied to ${job.company}`,
+                    message: `Submitted ${job.title} (${matchResult.matchScore}% match). Confirmation: ${confirmation}`,
                     type: 'success',
                     link: '/applications',
                     metadata: {
@@ -301,13 +318,13 @@ export class AutonomousHunterService {
                     },
                   });
 
-                  // Dispatch instant email notification to candidate's Gmail inbox
-                  if (settings.sendEmailAlerts !== false) {
-                    const recipientEmail = settings.notificationEmail || profile.email || 'skumar21082001@gmail.com';
-                    try {
-                      await EmailNotificationService.getInstance().sendApplicationNotification({
+                  // Send email alert only if enabled and email configured
+                  const recipientEmail = settings.notificationEmail || profile.email;
+                  if (settings.sendEmailAlerts && recipientEmail) {
+                    await EmailNotificationService.getInstance()
+                      .sendApplicationNotification({
                         recipientEmail,
-                        candidateName: profile.fullName || 'Candidate',
+                        candidateName: profile.fullName,
                         jobTitle: job.title,
                         company: job.company,
                         portal: job.source,
@@ -320,53 +337,87 @@ export class AutonomousHunterService {
                         contactNumber: job.contactPhone || job.companyPhone,
                         companyWebsite: job.companyWebsite,
                         contactEmail: job.contactEmail,
-                      });
-                    } catch (mailErr: any) {
-                      logger.warn(`Email notification dispatch notice for ${recipientEmail}: ${mailErr.message}`);
-                    }
+                      })
+                      .catch(() => {});
                   }
 
-                  // Dispatch instant WhatsApp notification to candidate's mobile
-                  if (settings.sendWhatsAppAlerts !== false) {
-                    const recipientPhone = profile.phone || '9528865099';
-                    try {
-                      await this.whatsAppService.sendTemplateMessage(profile.userId.toString(), {
-                        recipientPhone,
-                        templateName: 'application_submitted_alert',
-                        parameters: [
-                          { type: 'text', text: profile.fullName || 'Candidate' },
-                          { type: 'text', text: job.title },
-                          { type: 'text', text: job.company },
-                          { type: 'text', text: `${matchResult.matchScore}%` },
-                          { type: 'text', text: confirmation },
-                        ],
-                      });
-                    } catch (waErr: any) {
-                      logger.warn(`WhatsApp notification dispatch notice for ${recipientPhone}: ${waErr.message}`);
+                  // Send WhatsApp alert only if enabled AND user has verified WhatsApp account
+                  if (settings.sendWhatsAppAlerts && profile.phone) {
+                    const waAccount = await WhatsAppAccount.findOne({
+                      userId: profile.userId,
+                      isActive: true,
+                      isVerified: true,
+                    });
+                    if (waAccount) {
+                      await this.whatsAppService
+                        .sendTemplateMessage(profile.userId.toString(), {
+                          recipientPhone: profile.phone,
+                          templateName: 'application_submitted_alert',
+                          parameters: [
+                            { type: 'text', text: profile.fullName },
+                            { type: 'text', text: job.title },
+                            { type: 'text', text: job.company },
+                            { type: 'text', text: `${matchResult.matchScore}%` },
+                            { type: 'text', text: confirmation },
+                          ],
+                        })
+                        .catch(() => {});
                     }
                   }
+                } else if (submittedApp.status === 'manual_handoff') {
+                  handoffCount++;
+                  await Notification.create({
+                    userId: profile.userId,
+                    organizationId: profile.organizationId,
+                    title: `Manual Handoff Needed: ${job.company}`,
+                    message: submittedApp.handoffReason || `Complete ${job.title} application manually.`,
+                    type: 'warning',
+                    link: '/applications',
+                    metadata: {
+                      jobId: job._id,
+                      applicationId: submittedApp._id,
+                      handoffReason: submittedApp.handoffReason,
+                    },
+                  });
                 }
+              } else {
+                // Generate draft package ready for user approval
+                await this.generationService.generateApplicationPackage(
+                  profile,
+                  job,
+                  'playwright_browser'
+                );
               }
             }
           }
+
+          settings.lastAutonomousRunAt = new Date();
+          await settings.save();
         } catch (profileErr: any) {
-          logger.error(`Error processing autonomous cycle for candidate ${profile.fullName}:`, profileErr);
+          logger.error(`Error processing autonomous cycle for candidate ${profile.fullName}: ${profileErr.message}`);
+          this.stats.lastError = profileErr.message;
         }
       }
     } catch (cycleErr: any) {
-      logger.error('Error during autonomous hunting cycle execution:', cycleErr);
+      logger.error(`Error during autonomous hunting cycle execution: ${cycleErr.message}`);
+      this.stats.lastError = cycleErr.message;
+    } finally {
+      this.isCycleInProgress = false;
+      this.stats.currentTask = null;
+      this.stats.nextRunAt = this.isRunning ? new Date(Date.now() + this.intervalMs) : null;
     }
 
-    this.stats.nextRunAt = new Date(Date.now() + this.intervalMs);
     logger.info(
-      `[AUTOPILOT] 🏁 Cycle completed. Discovered: ${discoveredCount}, Evaluated: ${evaluatedCount}, Qualified Matches: ${matchedCount}, Autonomously Applied: ${appliedCount}`
+      `[AUTOPILOT] Cycle completed. Discovered: ${discoveredCount}, Verified: ${verifiedCount}, Evaluated: ${evaluatedCount}, Matched: ${matchedCount}, Applied: ${appliedCount}, Handoffs: ${handoffCount}`
     );
 
     return {
       discovered: discoveredCount,
+      verified: verifiedCount,
       evaluated: evaluatedCount,
       matched: matchedCount,
       applied: appliedCount,
+      manualHandoffs: handoffCount,
     };
   }
 }

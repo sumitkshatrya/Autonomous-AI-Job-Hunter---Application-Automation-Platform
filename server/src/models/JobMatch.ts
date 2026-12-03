@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { MatchRecommendation, IMatchBreakdown } from '@autoapply/shared';
 
 export interface IJobMatchDocument extends Document {
@@ -13,6 +13,9 @@ export interface IJobMatchDocument extends Document {
   eligibility: boolean;
   eligibilityReason?: string;
   reasoning: string;
+  reasonsForMatching?: string[];
+  reasonsForRejection?: string[];
+  applicationRecommendation?: 'auto_apply' | 'review_first' | 'skip';
   vectorSimilarity?: number;
   isDismissed: boolean;
   matchedAt: Date;
@@ -45,6 +48,13 @@ const JobMatchSchema = new Schema<IJobMatchDocument>(
     eligibility: { type: Boolean, required: true, index: true },
     eligibilityReason: { type: String },
     reasoning: { type: String, required: true },
+    reasonsForMatching: [{ type: String }],
+    reasonsForRejection: [{ type: String }],
+    applicationRecommendation: {
+      type: String,
+      enum: ['auto_apply', 'review_first', 'skip'],
+      default: 'review_first',
+    },
     vectorSimilarity: { type: Number },
     isDismissed: { type: Boolean, default: false },
     matchedAt: { type: Date, default: Date.now },
@@ -57,4 +67,6 @@ const JobMatchSchema = new Schema<IJobMatchDocument>(
 JobMatchSchema.index({ userId: 1, jobId: 1 }, { unique: true });
 JobMatchSchema.index({ userId: 1, matchScore: -1, eligibility: 1 });
 
-export const JobMatch = model<IJobMatchDocument>('JobMatch', JobMatchSchema);
+export const JobMatch =
+  (models.JobMatch as Model<IJobMatchDocument>) ||
+  model<IJobMatchDocument>('JobMatch', JobMatchSchema);

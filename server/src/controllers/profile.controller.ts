@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { CandidateProfile } from '../models/CandidateProfile';
 import { Resume } from '../models/Resume';
+import { ResumeVersion } from '../models/ResumeVersion';
 import { ResumeIntelligenceService } from '../services/ResumeIntelligenceService';
 import { CandidateProfileOnboardingSchema } from '@autoapply/shared';
 
@@ -155,5 +156,49 @@ export class ProfileController {
       extractedProfile: analyzed,
       profile: profileDoc,
     });
+  }
+
+  public static async listResumes(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const [resumes, versions] = await Promise.all([
+      Resume.find({ userId: req.userId }).sort({ createdAt: -1 }),
+      ResumeVersion.find({ userId: req.userId }).populate('jobId', 'title company').sort({ createdAt: -1 }).limit(30),
+    ]);
+    res.json({ success: true, resumes, versions });
+  }
+
+  public static async downloadResumeVersion(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const version = await ResumeVersion.findOne({ _id: req.params.id, userId: req.userId });
+    if (!version) {
+      res.status(404).json({ success: false, message: 'Resume version not found' });
+      return;
+    }
+
+    const format = (req.query.format as string || 'pdf').toLowerCase();
+    const profile = await CandidateProfile.findOne({ userId: req.userId });
+    const baseResume = await Resume.findById(version.baseResumeId);
+    const snap = baseResume?.parsedProfileSnapshot || {};
+
+    const details = {
+      fullName: profile?.fullName || snap.fullName || 'Candidate',
+      email: profile?.email || snap.email || '',
+      phone: profile?.phone || snap.phone || '',
+      location: profile?.currentLocation || snap.currentLocation || '',
+      workHistory: profile?.workHistory?.length ? profile.workHistory : snap.workHistory || [],
+      education: profile?.education?.length ? profile.education : snap.education || [],
+      projects: profile?.projects?.length ? profile.projects : snap.projects || [],
+    };
+
+    if (format === 'docx') {
+      const buffer = await resumeService.buildDocxBuffer(version, details);
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+      res.setHeader('Content-Disposition', `attachment; filename="tailored-resume-${version._id}.docx"`);
+      res.send(buffer);
+      return;
+    }
+
+    const pdfBuffer = await resumeService.buildPdfBuffer(version, details);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="tailored-resume-${version._id}.pdf"`);
+    res.send(pdfBuffer);
   }
 }

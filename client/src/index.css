@@ -2,46 +2,84 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --border-hairline: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-muted: #64748b;
+}
+
+html.dark {
+  --surface-canvas: #090b10;
+  --surface-card: #0f131d;
+  --surface-elevated: #151a27;
+  --border-hairline: rgba(148, 163, 184, 0.14);
+  --text-primary: #f8fafc;
+  --text-muted: #94a3b8;
+}
+
 @layer base {
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+    transition: background-color 150ms ease, color 150ms ease;
   }
   code, pre {
     font-family: 'JetBrains Mono', monospace;
   }
 }
 
-/* Futuristic Glow & Custom Scrollbars */
+/* Light theme surface compatibility for dark-first utility classes */
+html:not(.dark) body {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+html:not(.dark) .app-shell {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+html:not(.dark) .surface-panel {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) .surface-subpanel {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+}
+
+html:not(.dark) .text-adaptive {
+  color: #0f172a !important;
+}
+
+html:not(.dark) .text-adaptive-muted {
+  color: #475569 !important;
+}
+
+/* Clean custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0a0d14;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1f293d;
+  background: rgba(100, 116, 139, 0.35);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b82f6;
+  background: rgba(59, 130, 246, 0.65);
 }
 
-.glow-blue {
-  box-shadow: 0 0 25px -5px rgba(59, 130, 246, 0.3);
+.editorial-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: 1rem;
 }
-
-.glow-emerald {
-  box-shadow: 0 0 25px -5px rgba(16, 185, 129, 0.3);
-}
-
-.glow-purple {
-  box-shadow: 0 0 25px -5px rgba(168, 85, 247, 0.3);
-}
-
-.glass-card {
-  background: rgba(17, 23, 38, 0.85);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-

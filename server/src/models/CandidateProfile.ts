@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import {
   ISkill,
   IEducation,
@@ -131,7 +131,6 @@ const CandidateProfileSchema = new Schema<ICandidateProfileDocument>(
 CandidateProfileSchema.index({ 'skills.name': 1 });
 CandidateProfileSchema.index({ 'preferences.desiredJobTitles': 1 });
 
-export const CandidateProfile = model<ICandidateProfileDocument>(
-  'CandidateProfile',
-  CandidateProfileSchema
-);
+export const CandidateProfile =
+  (models.CandidateProfile as Model<ICandidateProfileDocument>) ||
+  model<ICandidateProfileDocument>('CandidateProfile', CandidateProfileSchema);

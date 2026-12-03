@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
+  darkMode: 'class',
   content: [
     "./client/index.html",
     "./client/src/**/*.{js,ts,jsx,tsx}",
@@ -8,19 +9,23 @@ module.exports = {
     extend: {
       colors: {
         brand: {
-          50: '#f0f5ff',
-          100: '#e5edff',
+          50: '#eef2ff',
+          100: '#e0e7ff',
           500: '#3b82f6',
           600: '#2563eb',
           700: '#1d4ed8',
           900: '#0f172a',
         },
       },
+      fontFamily: {
+        sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+      },
     },
   },
   plugins: [require("daisyui")],
   daisyui: {
-    themes: ["dark", "night"],
+    themes: ["night", "light"],
     darkTheme: "night",
   },
 };

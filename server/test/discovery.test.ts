@@ -1,84 +1,201 @@
-import { describe, it, expect } from 'vitest';
+import http from 'http';
+import axios from 'axios';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { JobDiscoveryService } from '../src/services/JobDiscoveryService';
 
-describe('Autonomous Job Discovery Connectors', () => {
+describe('Autonomous Job Discovery Connectors & Listing Verification', () => {
   const service = new JobDiscoveryService();
 
-  it('should fetch and normalize live jobs from Remotive API', async () => {
-    const jobs = await service.fetchRemotiveJobs('software-dev', 5);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
-    expect(jobs).toBeInstanceOf(Array);
-    if (jobs.length > 0) {
-      const firstJob = jobs[0];
-      expect(firstJob).toHaveProperty('title');
-      expect(firstJob).toHaveProperty('company');
-      expect(firstJob).toHaveProperty('source');
-      expect(firstJob.workplaceType).toBe('remote');
-      expect(firstJob.skillsRequired).toBeInstanceOf(Array);
+  it('should normalize Greenhouse, Lever, Ashby, and Workable API payloads accurately', async () => {
+    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('boards-api.greenhouse.io')) {
+        return {
+          data: {
+            jobs: [
+              {
+                id: 99123,
+                title: 'Senior Backend Engineer',
+                location: { name: 'Remote - US' },
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/99123',
+                updated_at: '2026-03-01T10:00:00Z',
+                content: '<p>Build Node.js, TypeScript, and PostgreSQL APIs. 4+ years experience required.</p>',
+              },
+            ],
+          },
+        } as any;
+      }
+      if (url.includes('api.lever.co')) {
+        return {
+          data: [
+            {
+              id: 'lev-55',
+              text: 'Full Stack Software Engineer',
+              categories: { location: 'London, UK', workplaceType: 'remote' },
+              descriptionPlain: 'React, Node.js, AWS, Docker',
+              applyUrl: 'https://jobs.lever.co/acme/lev-55/apply',
+              createdAt: Date.now(),
+            },
+          ],
+        } as any;
+      }
+      if (url.includes('api.ashbyhq.com')) {
+        return {
+          data: {
+            jobs: [
+              {
+                id: 'ash-77',
+                title: 'Platform Engineer',
+                location: 'Remote',
+                isRemote: true,
+                employmentType: 'FullTime',
+                descriptionPlain: 'Kubernetes, Python, TypeScript experience 3-5 years.',
+                applyUrl: 'https://jobs.ashbyhq.com/acme/ash-77/application',
+                publishedAt: '2026-03-02T09:00:00Z',
+              },
+            ],
+          },
+        } as any;
+      }
+      if (url.includes('remotive.com')) {
+        return {
+          data: {
+            jobs: [
+              {
+                id: 4041,
+                title: 'Senior React Developer',
+                company_name: 'Acme Cloud',
+                candidate_required_location: 'Worldwide',
+                job_type: 'full_time',
+                salary: '$120,000 - $150,000',
+                tags: ['React', 'TypeScript'],
+                url: 'https://remotive.com/remote-jobs/4041',
+                publication_date: '2026-03-01',
+                description: 'React TypeScript role',
+              },
+            ],
+          },
+        } as any;
+      }
+      return { data: {} } as any;
+    });
+
+    const postSpy = vi.spyOn(axios, 'post').mockResolvedValueOnce({
+      data: {
+        results: [
+          {
+            shortcode: 'WK900',
+            title: 'Software Engineer (Platform)',
+            department: 'Engineering',
+            city: 'Berlin',
+            country: 'Germany',
+            remote: false,
+            workplace: 'hybrid',
+            published: '2026-03-01',
+          },
+        ],
+      },
+    } as any);
+
+    const [gh, lv, ash, wk, rem] = await Promise.all([
+      service.fetchGreenhouseSampleJobs('acme'),
+      service.fetchLeverSampleJobs('acme'),
+      service.fetchAshbyJobs('acme'),
+      service.fetchWorkableJobs('acme'),
+      service.fetchRemotiveJobs('software-dev', 5),
+    ]);
+
+    expect(getSpy).toHaveBeenCalled();
+    expect(postSpy).toHaveBeenCalled();
+
+    expect(gh).toHaveLength(1);
+    expect(gh[0].source).toBe('greenhouse');
+    expect(gh[0].applicationMethod).toBe('greenhouse_api');
+    expect(gh[0].skillsRequired).toContain('Node.js');
+    expect(gh[0].rawData?.boardToken).toBe('acme');
+
+    expect(lv).toHaveLength(1);
+    expect(lv[0].source).toBe('lever');
+    expect(lv[0].applicationMethod).toBe('lever_api');
+    expect(lv[0].rawData?.companySlug).toBe('acme');
+
+    expect(ash).toHaveLength(1);
+    expect(ash[0].source).toBe('ashby');
+    expect(ash[0].applicationMethod).toBe('ashby_api');
+    expect(ash[0].workplaceType).toBe('remote');
+
+    expect(wk).toHaveLength(1);
+    expect(wk[0].source).toBe('workable');
+    expect(wk[0].applicationMethod).toBe('workable_api');
+    expect(wk[0].applicationUrl).toBe('https://apply.workable.com/acme/j/WK900/');
+
+    expect(rem).toHaveLength(1);
+    expect(rem[0].salaryMin).toBe(120000);
+    expect(rem[0].salaryMax).toBe(150000);
+  });
+
+  it('should verify real HTTP job listing status and detect expired / removed postings', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/active-job') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body><h1>Senior TypeScript Engineer</h1><button>Apply Now</button></body></html>');
+        return;
+      }
+      if (req.url === '/closed-text') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><body><p>Sorry, we are no longer accepting applications for this role.</p></body></html>');
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not Found');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address() as any;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const makeJobDoc = (url: string) => ({
+        applicationUrl: url,
+        isExpired: false,
+        listingStatus: 'unverified',
+        save: vi.fn().mockResolvedValue(undefined),
+      });
+
+      const activeDoc = makeJobDoc(`${baseUrl}/active-job`);
+      const activeRes = await service.verifyJobListing(activeDoc as any);
+      expect(activeRes.isActive).toBe(true);
+      expect(activeDoc.listingStatus).toBe('active');
+      expect(activeDoc.verificationHttpStatus).toBe(200);
+
+      const closedDoc = makeJobDoc(`${baseUrl}/closed-text`);
+      const closedRes = await service.verifyJobListing(closedDoc as any);
+      expect(closedRes.isActive).toBe(false);
+      expect(closedDoc.listingStatus).toBe('expired');
+
+      const missingDoc = makeJobDoc(`${baseUrl}/gone-role`);
+      const missingRes = await service.verifyJobListing(missingDoc as any);
+      expect(missingRes.isActive).toBe(false);
+      expect(missingDoc.listingStatus).toBe('expired');
+      expect(missingDoc.verificationHttpStatus).toBe(404);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  }, 15000);
-
-  it('should normalize Greenhouse board live jobs into standard format', async () => {
-    const jobs = await service.fetchGreenhouseSampleJobs('cloudflare');
-
-    expect(jobs).toBeInstanceOf(Array);
-    if (jobs.length > 0) {
-      const first = jobs[0];
-      expect(first.source).toBe('greenhouse');
-      expect(first.applicationUrl).toContain('http');
-    }
-  }, 15000);
-
-  it('should normalize Lever live posting jobs into standard format', async () => {
-    const jobs = await service.fetchLeverSampleJobs('spotify');
-
-    expect(jobs).toBeInstanceOf(Array);
-    if (jobs.length > 0) {
-      const first = jobs[0];
-      expect(first.source).toBe('lever');
-      expect(first.applicationUrl).toContain('http');
-    }
-  }, 15000);
-
-  it('should discover and normalize real live tech jobs from Arbeitnow, Jobicy, RemoteOK, and WWR', async () => {
-    const arbeitnowJobs = await service.fetchArbeitnowJobs();
-    expect(arbeitnowJobs).toBeInstanceOf(Array);
-    if (arbeitnowJobs.length > 0) {
-      expect(arbeitnowJobs[0].source).toBe('arbeitnow');
-      expect(arbeitnowJobs[0].applicationUrl).toContain('http');
-    }
-
-    const jobicyJobs = await service.fetchJobicyJobs();
-    expect(jobicyJobs).toBeInstanceOf(Array);
-    if (jobicyJobs.length > 0) {
-      expect(jobicyJobs[0].source).toBe('jobicy');
-    }
-
-    const remoteOKJobs = await service.fetchRemoteOKJobs();
-    expect(remoteOKJobs).toBeInstanceOf(Array);
-    if (remoteOKJobs.length > 0) {
-      expect(remoteOKJobs[0].source).toBe('remoteok');
-    }
-
-    const wwrJobs = await service.fetchWeWorkRemotelyJobs();
-    expect(wwrJobs).toBeInstanceOf(Array);
-    if (wwrJobs.length > 0) {
-      expect(wwrJobs[0].source).toBe('weworkremotely');
-    }
-  }, 25000);
+  });
 
   it('should adhere to strict zero-seed policy and never return hardcoded fake jobs', async () => {
+    vi.spyOn(axios, 'get').mockRejectedValue(new Error('Network disabled in strict zero-seed check'));
+
     const linkedInJobs = await service.fetchLinkedInJobs();
-    expect(linkedInJobs).toBeInstanceOf(Array);
-    // If rate-limited or unavailable, returns clean empty array, never fake mock URLs
-    for (const j of linkedInJobs) {
-      expect(j.applicationUrl).not.toContain('39182');
-    }
+    expect(linkedInJobs).toEqual([]);
 
     const naukriJobs = await service.fetchNaukriJobs();
-    expect(naukriJobs).toBeInstanceOf(Array);
-    for (const j of naukriJobs) {
-      expect(j.applicationUrl).not.toContain('98210');
-    }
+    expect(naukriJobs).toEqual([]);
+
+    const remotiveJobs = await service.fetchRemotiveJobs();
+    expect(remotiveJobs).toEqual([]);
   });
 });

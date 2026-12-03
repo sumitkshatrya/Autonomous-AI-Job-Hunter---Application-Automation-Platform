@@ -38,7 +38,7 @@ export class AIService {
       (!this.geminiQuotaExceededUntil || Date.now() > this.geminiQuotaExceededUntil)
     ) {
       try {
-        const model = config.ai.geminiModel || 'gemini-3.5-flash';
+        const model = config.ai.geminiModel || 'gemini-2.5-flash';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.ai.geminiApiKey}`;
 
         const promptText = `${systemPrompt}\n\nIMPORTANT: You MUST respond ONLY with a single valid JSON object. Do not include markdown code block syntax (like \`\`\`json).\n\nUser request:\n${userPrompt}`;
@@ -57,7 +57,7 @@ export class AIService {
               responseMimeType: 'application/json',
             },
           },
-          { timeout: 4000 }
+          { timeout: config.ai.timeoutMs || 15000 }
         );
 
         const rawText = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -122,7 +122,7 @@ export class AIService {
       (!this.geminiQuotaExceededUntil || Date.now() > this.geminiQuotaExceededUntil)
     ) {
       try {
-        const model = config.ai.geminiModel || 'gemini-3.5-flash';
+        const model = config.ai.geminiModel || 'gemini-2.5-flash';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${config.ai.geminiApiKey}`;
 
         const response = await axios.post(
@@ -138,7 +138,7 @@ export class AIService {
               temperature: 0.2,
             },
           },
-          { timeout: 4000 }
+          { timeout: config.ai.timeoutMs || 15000 }
         );
 
         const text = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
@@ -199,7 +199,7 @@ export class AIService {
           {
             content: { parts: [{ text: text.slice(0, 8000) }] },
           },
-          { timeout: 4000 }
+          { timeout: 8000 }
         );
         return response.data?.embedding?.values || null;
       } catch (err: any) {

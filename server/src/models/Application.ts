@@ -1,10 +1,18 @@
-import { Schema, model, Document } from 'mongoose';
-import { ApplicationStatus, SubmissionMethod, IApplicationAnswer } from '@autoapply/shared';
+import { Schema, model, models, Model, Document } from 'mongoose';
+import {
+  ApplicationStatus,
+  SubmissionMethod,
+  IApplicationAnswer,
+  IExecutionLogEntry,
+  IExtractedInterviewDetails,
+  APPLICATION_STATUSES,
+} from '@autoapply/shared';
 
 export interface IApplicationDocument extends Document {
   userId: Schema.Types.ObjectId;
   organizationId?: Schema.Types.ObjectId;
   jobId: Schema.Types.ObjectId;
+  idempotencyKey?: string;
   tailoredResumeId?: Schema.Types.ObjectId;
   tailoredResumeContent?: string;
   coverLetter: string;
@@ -17,8 +25,18 @@ export interface IApplicationDocument extends Document {
     submittedAt?: Date;
     details?: string;
     screenshotUrl?: string;
+    httpStatus?: number;
+    verified?: boolean;
   };
   failureReason?: string;
+  handoffReason?: string;
+  handoffInstructions?: string;
+  interviewDetails?: IExtractedInterviewDetails & {
+    recruiterEmail?: string;
+    emailMessageId?: string;
+    detectedAt?: Date;
+  };
+  executionLogs: IExecutionLogEntry[];
   isFactuallyVerified: boolean;
   notes?: string;
   timeline: Array<{
@@ -45,29 +63,29 @@ const ApplicationAnswerSchema = new Schema<IApplicationAnswer>(
   { _id: false }
 );
 
+const ExecutionLogSchema = new Schema<IExecutionLogEntry>(
+  {
+    timestamp: { type: String, required: true },
+    level: { type: String, enum: ['info', 'warn', 'error'], default: 'info' },
+    step: { type: String, required: true },
+    message: { type: String, required: true },
+  },
+  { _id: false }
+);
+
 const ApplicationSchema = new Schema<IApplicationDocument>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
     jobId: { type: Schema.Types.ObjectId, ref: 'Job', required: true, index: true },
+    idempotencyKey: { type: String, sparse: true, unique: true },
     tailoredResumeId: { type: Schema.Types.ObjectId, ref: 'ResumeVersion' },
     tailoredResumeContent: { type: String },
     coverLetter: { type: String, required: true },
     answers: [ApplicationAnswerSchema],
     status: {
       type: String,
-      enum: [
-        'draft',
-        'ready',
-        'submitting',
-        'applied',
-        'failed',
-        'under_review',
-        'interview',
-        'rejected',
-        'offer',
-        'withdrawn',
-      ],
+      enum: APPLICATION_STATUSES,
       default: 'draft',
       index: true,
     },
@@ -76,12 +94,14 @@ const ApplicationSchema = new Schema<IApplicationDocument>(
       enum: [
         'greenhouse_api',
         'lever_api',
+        'ashby_api',
+        'workable_api',
         'ats_official',
         'playwright_browser',
         'browser_automation',
         'manual_handoff',
       ],
-      default: 'greenhouse_api',
+      default: 'playwright_browser',
     },
     submissionResult: {
       success: { type: Boolean },
@@ -89,8 +109,23 @@ const ApplicationSchema = new Schema<IApplicationDocument>(
       submittedAt: { type: Date },
       details: { type: String },
       screenshotUrl: { type: String },
+      httpStatus: { type: Number },
+      verified: { type: Boolean },
     },
     failureReason: { type: String },
+    handoffReason: { type: String },
+    handoffInstructions: { type: String },
+    interviewDetails: {
+      interviewDates: [{ type: String }],
+      meetingLink: { type: String },
+      interviewType: { type: String },
+      nextSteps: { type: String },
+      notes: { type: String },
+      recruiterEmail: { type: String },
+      emailMessageId: { type: String },
+      detectedAt: { type: Date },
+    },
+    executionLogs: [ExecutionLogSchema],
     isFactuallyVerified: { type: Boolean, default: true },
     notes: { type: String },
     timeline: [
@@ -107,6 +142,9 @@ const ApplicationSchema = new Schema<IApplicationDocument>(
 );
 
 ApplicationSchema.index({ userId: 1, jobId: 1 }, { unique: true });
-ApplicationSchema.index({ userId: 1, status: 1 });
+ApplicationSchema.index({ userId: 1, status: 1, updatedAt: -1 });
+ApplicationSchema.index({ userId: 1, createdAt: -1 });
 
-export const Application = model<IApplicationDocument>('Application', ApplicationSchema);
+export const Application =
+  (models.Application as Model<IApplicationDocument>) ||
+  model<IApplicationDocument>('Application', ApplicationSchema);

@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 import { RecruiterVerificationStatus } from '@autoapply/shared';
 
 export interface IRecruiterContactDocument extends Document {
@@ -46,7 +46,6 @@ const RecruiterContactSchema = new Schema<IRecruiterContactDocument>(
 
 RecruiterContactSchema.index({ userId: 1, email: 1 }, { unique: true });
 
-export const RecruiterContact = model<IRecruiterContactDocument>(
-  'RecruiterContact',
-  RecruiterContactSchema
-);
+export const RecruiterContact =
+  (models.RecruiterContact as Model<IRecruiterContactDocument>) ||
+  model<IRecruiterContactDocument>('RecruiterContact', RecruiterContactSchema);

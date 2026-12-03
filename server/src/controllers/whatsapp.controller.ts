@@ -1,7 +1,10 @@
 import { Request, Response } from 'express';
+import axios from 'axios';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { WhatsAppAccount } from '../models/WhatsAppAccount';
+import { CandidateProfile } from '../models/CandidateProfile';
 import { WhatsAppBusinessService } from '../services/WhatsAppBusinessService';
+import { config } from '../config';
 import { encrypt } from '../utils/crypto';
 
 const waService = new WhatsAppBusinessService();
@@ -15,6 +18,59 @@ export class WhatsAppController {
   public static async configureAccount(req: AuthenticatedRequest, res: Response): Promise<void> {
     const { phoneNumberId, wabaId, businessPhoneNumber, accessToken } = req.body;
 
+    if (!phoneNumberId || !wabaId || !businessPhoneNumber || !accessToken) {
+      res.status(400).json({
+        success: false,
+        message: 'phoneNumberId, wabaId, businessPhoneNumber, and accessToken are all required.',
+      });
+      return;
+    }
+
+    // Verify credentials against Meta Graph API before marking verified/active
+    let verifiedPhone = businessPhoneNumber;
+    let templates: Array<{ name: string; language: string; status: string; category: string }> = [];
+
+    try {
+      const phoneRes = await axios.get(
+        `${config.whatsapp.apiEndpoint}/${encodeURIComponent(phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          timeout: 10000,
+        }
+      );
+      if (phoneRes.data?.display_phone_number) {
+        verifiedPhone = phoneRes.data.display_phone_number;
+      }
+
+      // Fetch real approved templates from WABA if accessible
+      try {
+        const tplRes = await axios.get(
+          `${config.whatsapp.apiEndpoint}/${encodeURIComponent(wabaId)}/message_templates?fields=name,language,status,category&limit=25`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            timeout: 10000,
+          }
+        );
+        if (Array.isArray(tplRes.data?.data)) {
+          templates = tplRes.data.data.map((t: any) => ({
+            name: t.name,
+            language: t.language || 'en_US',
+            status: t.status || 'UNKNOWN',
+            category: t.category || 'UTILITY',
+          }));
+        }
+      } catch {
+        // Template list optional if token lacks business_management scope
+      }
+    } catch (err: any) {
+      const errMsg = err.response?.data?.error?.message || err.message;
+      res.status(400).json({
+        success: false,
+        message: `Meta WhatsApp verification failed: ${errMsg}`,
+      });
+      return;
+    }
+
     const accessTokenEncrypted = encrypt(accessToken);
 
     const account = await WhatsAppAccount.findOneAndUpdate(
@@ -24,25 +80,25 @@ export class WhatsAppController {
         organizationId: req.organizationId,
         phoneNumberId,
         wabaId,
-        businessPhoneNumber,
+        businessPhoneNumber: verifiedPhone,
         accessTokenEncrypted,
+        isVerified: true,
+        lastVerifiedAt: new Date(),
+        verificationError: undefined,
         isActive: true,
-        approvedTemplates: [
-          { name: 'application_submitted_alert', language: 'en_US', status: 'APPROVED', category: 'UTILITY' },
-          { name: 'interview_invitation_urgent', language: 'en_US', status: 'APPROVED', category: 'UTILITY' },
-          { name: 'daily_job_hunter_digest', language: 'en_US', status: 'APPROVED', category: 'UTILITY' },
-        ],
+        approvedTemplates: templates,
       },
       { upsert: true, new: true }
     );
 
     res.json({
       success: true,
-      message: 'WhatsApp Business Cloud API account connected successfully',
+      message: 'WhatsApp Business Cloud API account verified and connected successfully',
       account: {
         id: account._id,
         businessPhoneNumber: account.businessPhoneNumber,
         phoneNumberId: account.phoneNumberId,
+        isVerified: account.isVerified,
         templates: account.approvedTemplates,
       },
     });
@@ -50,14 +106,24 @@ export class WhatsAppController {
 
   public static async sendTestNotification(req: AuthenticatedRequest, res: Response): Promise<void> {
     const { recipientPhone, templateName } = req.body;
+    const profile = await CandidateProfile.findOne({ userId: req.userId });
+    const targetPhone = recipientPhone || profile?.phone;
+
+    if (!targetPhone) {
+      res.status(400).json({
+        success: false,
+        message: 'Recipient phone number is required.',
+      });
+      return;
+    }
 
     const result = await waService.sendTemplateMessage(req.userId!, {
-      recipientPhone: recipientPhone || '+15551234567',
-      templateName: templateName || 'interview_invitation_urgent',
-      parameters: [{ type: 'text', text: 'Interview with CloudMatrix on Wednesday at 2:00 PM EST' }],
+      recipientPhone: targetPhone,
+      templateName: templateName || 'hello_world',
+      parameters: [{ type: 'text', text: 'AutoApply AI live verification check' }],
     });
 
-    res.json({
+    res.status(result.success ? 200 : 400).json({
       success: result.success,
       message: result.success ? 'WhatsApp message dispatched' : result.error,
       result,

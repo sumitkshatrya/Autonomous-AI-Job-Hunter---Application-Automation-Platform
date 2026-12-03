@@ -1,14 +1,12 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { execSync } from 'child_process';
 import { User } from '../models/User';
 import { Organization } from '../models/Organization';
 import { AutomationSettings } from '../models/AutomationSettings';
 import { EmailAccount } from '../models/EmailAccount';
 import { config } from '../config';
 import { GoogleOAuthService } from '../services/GoogleOAuthService';
-import { encrypt } from '../utils/crypto';
 import { logger } from '../utils/logger';
 import { RegisterSchema, LoginSchema, UserRole } from '@autoapply/shared';
 import { AuthenticatedRequest } from '../middleware/auth';
@@ -24,22 +22,10 @@ export class AuthController {
       return;
     }
 
-    const salt = await bcrypt.genSalt(10);
+    const salt = await bcrypt.genSalt(12);
     const passwordHash = await bcrypt.hash(validated.password, salt);
 
-    let organizationId = undefined;
-    let role: UserRole = 'individual';
-
-    if (validated.organizationName) {
-      const org = await Organization.create({
-        name: validated.organizationName,
-        slug: validated.organizationName.toLowerCase().replace(/[^a-z0-9]/g, '-'),
-        ownerId: new User()._id,
-        subscriptionTier: 'pro',
-      });
-      organizationId = org._id;
-      role = 'saas_customer';
-    }
+    const role: UserRole = validated.organizationName ? 'saas_customer' : 'individual';
 
     const user = await User.create({
       fullName: validated.fullName,
@@ -47,24 +33,32 @@ export class AuthController {
       passwordHash,
       role,
       subscriptionTier: 'starter',
-      organizationId,
       isActive: true,
       lastLoginAt: new Date(),
     });
 
-    if (organizationId) {
-      await Organization.findByIdAndUpdate(organizationId, { ownerId: user._id });
+    if (validated.organizationName) {
+      const slugBase = validated.organizationName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const org = await Organization.create({
+        name: validated.organizationName,
+        slug: `${slugBase || 'org'}-${user._id.toString().slice(-6)}`,
+        ownerId: user._id,
+        subscriptionTier: 'pro',
+      });
+      user.organizationId = org._id as any;
+      await user.save();
     }
 
-    // Initialize default automation settings for user
+    // Initialize default automation settings (autopilot disabled until user authorizes in onboarding/settings)
     await AutomationSettings.create({
       userId: user._id,
       organizationId: user.organizationId,
-      enabled: true,
+      enabled: false,
       autoApplyThreshold: 75,
-      dailyApplicationLimit: 50,
-      dailyEmailOutreachLimit: 25,
+      dailyApplicationLimit: 25,
+      dailyEmailOutreachLimit: 15,
       dailyWhatsAppLimit: 10,
+      notificationEmail: user.email,
     });
 
     const token = jwt.sign(
@@ -155,10 +149,16 @@ export class AuthController {
     });
   }
 
-  public static async getGoogleAuthUrl(req: Request, res: Response): Promise<void> {
+  public static async getGoogleAuthUrl(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const userId = (req.query.userId as string) || '';
-      const authUrl = GoogleOAuthService.getInstance().getAuthUrl(userId);
+      const userId = req.userId;
+      if (!userId) {
+        res.status(401).json({ success: false, message: 'Authentication required' });
+        return;
+      }
+      // Sign OAuth state JWT to prevent CSRF / account takeover
+      const signedState = jwt.sign({ userId, purpose: 'gmail_oauth' }, config.jwtSecret, { expiresIn: '15m' });
+      const authUrl = GoogleOAuthService.getInstance().getAuthUrl(signedState);
       res.json({ success: true, authUrl });
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
@@ -168,15 +168,19 @@ export class AuthController {
   public static async getGoogleStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const account = await EmailAccount.findOne({
-        $or: [
-          ...(req.userId ? [{ userId: req.userId }] : []),
-          { emailAddress: 'skumar21082001@gmail.com' },
-        ],
+        userId: req.userId,
+        provider: 'gmail',
         isActive: true,
+        isVerified: true,
       });
 
       if (account) {
-        res.json({ success: true, connected: true, email: account.emailAddress });
+        res.json({
+          success: true,
+          connected: true,
+          email: account.emailAddress,
+          lastSyncedAt: account.lastSyncedAt || null,
+        });
       } else {
         res.json({ success: true, connected: false });
       }
@@ -185,69 +189,29 @@ export class AuthController {
     }
   }
 
-  public static async syncLocalGoogle(req: AuthenticatedRequest, res: Response): Promise<void> {
-    try {
-      const email = 'skumar21082001@gmail.com';
-      let accessToken = '';
-      let refreshToken = '';
-
-      try {
-        accessToken = execSync('gcloud auth print-access-token', { encoding: 'utf8' }).trim();
-        refreshToken = execSync('gcloud auth print-refresh-token', { encoding: 'utf8' }).trim();
-      } catch (e: any) {
-        logger.warn(`gcloud CLI token extraction notice: ${e.message}`);
-      }
-
-      if (!accessToken) {
-        res.status(400).json({ success: false, message: 'Could not read local gcloud credentials' });
-        return;
-      }
-
-      const accessTokenEncrypted = encrypt(accessToken);
-      const refreshTokenEncrypted = refreshToken ? encrypt(refreshToken) : undefined;
-      const tokenExpiresAt = new Date(Date.now() + 3600 * 1000);
-
-      const account = await EmailAccount.findOneAndUpdate(
-        {
-          ...(req.userId ? { userId: req.userId } : {}),
-          emailAddress: email,
-        },
-        {
-          ...(req.userId ? { userId: req.userId } : {}),
-          organizationId: req.organizationId,
-          provider: 'gmail',
-          emailAddress: email,
-          accessTokenEncrypted,
-          ...(refreshTokenEncrypted ? { refreshTokenEncrypted } : {}),
-          tokenExpiresAt,
-          dailyQuota: 50,
-          isActive: true,
-          isPrimary: true,
-        },
-        { upsert: true, new: true }
-      );
-
-      res.json({ success: true, message: 'Local Google credentials synced successfully', email: account.emailAddress });
-    } catch (err: any) {
-      res.status(500).json({ success: false, message: err.message });
-    }
-  }
-
   public static async handleGoogleCallback(req: Request, res: Response): Promise<void> {
     const code = req.query.code as string;
-    const stateUserId = req.query.state as string;
+    const stateToken = req.query.state as string;
 
-    if (!code) {
-      res.status(400).send('Missing authorization code in Google callback.');
+    if (!code || !stateToken) {
+      res.status(400).send('Missing authorization code or state in Google callback.');
       return;
     }
 
     try {
-      const { emailAddress } = await GoogleOAuthService.getInstance().handleCallback(code, stateUserId);
-      const redirectUrl = `${config.corsOrigin}/integrations?google=connected&email=${encodeURIComponent(emailAddress)}`;
+      const decoded = jwt.verify(stateToken, config.jwtSecret) as { userId: string; purpose: string };
+      if (!decoded?.userId || decoded.purpose !== 'gmail_oauth') {
+        res.status(400).send('Invalid OAuth state parameter.');
+        return;
+      }
+
+      const { emailAddress } = await GoogleOAuthService.getInstance().handleCallback(code, decoded.userId);
+      const frontendBase = (config.corsOrigin || 'http://localhost:3000').split(',')[0].trim().replace(/\/+$/, '');
+      const redirectUrl = `${frontendBase}/integrations?google=connected&email=${encodeURIComponent(emailAddress)}`;
       res.redirect(redirectUrl);
     } catch (err: any) {
-      res.status(500).send(`Google OAuth Authorization Error: ${err.message}`);
+      logger.error(`Google OAuth callback error: ${err.message}`);
+      res.status(400).send(`Google OAuth Authorization Error: ${err.message}`);
     }
   }
 }

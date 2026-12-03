@@ -21,26 +21,33 @@ interface AuthState {
   checkAuth: () => Promise<void>;
 }
 
+const safeGetStorage = (key: string): string | null =>
+  typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+
 export const useAuthStore = create<AuthState>((set) => ({
-  user: JSON.parse(localStorage.getItem('autoapply_user') || 'null'),
-  token: localStorage.getItem('autoapply_token') || null,
-  isAuthenticated: !!localStorage.getItem('autoapply_token'),
+  user: JSON.parse(safeGetStorage('autoapply_user') || 'null'),
+  token: safeGetStorage('autoapply_token') || null,
+  isAuthenticated: !!safeGetStorage('autoapply_token'),
   isLoading: true,
 
   setAuth: (user, token) => {
-    localStorage.setItem('autoapply_user', JSON.stringify(user));
-    localStorage.setItem('autoapply_token', token);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('autoapply_user', JSON.stringify(user));
+      localStorage.setItem('autoapply_token', token);
+    }
     set({ user, token, isAuthenticated: true, isLoading: false });
   },
 
   logout: () => {
-    localStorage.removeItem('autoapply_user');
-    localStorage.removeItem('autoapply_token');
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('autoapply_user');
+      localStorage.removeItem('autoapply_token');
+    }
     set({ user: null, token: null, isAuthenticated: false, isLoading: false });
   },
 
   checkAuth: async () => {
-    const token = localStorage.getItem('autoapply_token');
+    const token = safeGetStorage('autoapply_token');
     if (!token) {
       set({ user: null, token: null, isAuthenticated: false, isLoading: false });
       return;
@@ -50,8 +57,10 @@ export const useAuthStore = create<AuthState>((set) => ({
       const res = await api.get('/auth/me');
       set({ user: res.data.user, isAuthenticated: true, isLoading: false });
     } catch {
-      localStorage.removeItem('autoapply_user');
-      localStorage.removeItem('autoapply_token');
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('autoapply_user');
+        localStorage.removeItem('autoapply_token');
+      }
       set({ user: null, token: null, isAuthenticated: false, isLoading: false });
     }
   },

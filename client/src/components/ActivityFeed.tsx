@@ -1,5 +1,5 @@
 import React from 'react';
-import { Sparkles, Send, Mail, CalendarCheck, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Sparkles, CalendarCheck, CheckCircle2, AlertCircle } from 'lucide-react';
 
 interface ActivityItem {
   _id: string;

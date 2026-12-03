@@ -2,19 +2,18 @@ import { Router } from 'express';
 import { RecruiterController } from '../controllers/recruiter.controller';
 import { authenticateJwt } from '../middleware/auth';
 import { enforceTenantIsolation } from '../middleware/tenantIsolation';
+import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
-// Public webhook for recruiter opt-out/unsubscribe
-router.post('/opt-out', RecruiterController.optOutWebhook);
+router.post('/opt-out', asyncHandler(RecruiterController.optOutWebhook));
 
-// Protected routes
 router.use(authenticateJwt);
 router.use(enforceTenantIsolation);
 
-router.get('/contacts', RecruiterController.listContacts);
-router.post('/discover', RecruiterController.discoverContacts);
-router.get('/messages', RecruiterController.listMessages);
-router.post('/send', RecruiterController.sendOutreach);
+router.get('/contacts', asyncHandler(RecruiterController.listContacts));
+router.post('/discover', asyncHandler(RecruiterController.discoverContacts));
+router.get('/messages', asyncHandler(RecruiterController.listMessages));
+router.post('/send', asyncHandler(RecruiterController.sendOutreach));
 
 export default router;

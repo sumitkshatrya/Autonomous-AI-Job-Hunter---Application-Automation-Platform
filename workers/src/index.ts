@@ -6,9 +6,29 @@ try {
 }
 
 import mongoose from 'mongoose';
+import { Worker } from 'bullmq';
+import IORedis from 'ioredis';
 import { config } from './config';
 import { BackgroundTask, IBackgroundTaskDocument } from './models/BackgroundTask';
 import { QUEUE_NAMES } from '@autoapply/shared';
+import {
+  AgentOrchestratorService,
+  ApplicationGenerationService,
+  ApplicationSubmissionService,
+  EmailMonitoringService,
+  JobDiscoveryService,
+  JobMatchingService,
+  QueueService,
+  RecruiterOutreachService,
+  WhatsAppBusinessService,
+} from '@autoapply/server/dist/services';
+import {
+  Application,
+  AutomationSettings,
+  CandidateProfile,
+  Job,
+  Notification,
+} from '@autoapply/server/dist/models';
 
 const logger = {
   info: (msg: string, ...args: any[]) => console.log(`[WORKER-INFO] [${new Date().toISOString()}] ${msg}`, ...args),
@@ -19,46 +39,154 @@ const logger = {
 
 const workerId = `worker-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 let isRunning = true;
+const bullWorkers: Worker[] = [];
+let redisClient: IORedis | null = null;
 
-async function handleTask(task: IBackgroundTaskDocument): Promise<void> {
-  switch (task.queueName) {
-    case 'job-discovery':
-      logger.info(`Executing autonomous job discovery cycle for connector: ${task.data?.source || 'all'}`);
+/**
+ * Executes real business logic for every queue task.
+ */
+export async function executeQueueTask(queueName: string, data: Record<string, any>): Promise<void> {
+  const orchestrator = AgentOrchestratorService.getInstance();
+  const discoveryService = new JobDiscoveryService();
+  const matchingService = new JobMatchingService();
+  const generationService = new ApplicationGenerationService();
+  const submissionService = new ApplicationSubmissionService();
+  const emailMonitoring = new EmailMonitoringService();
+  const recruiterService = new RecruiterOutreachService();
+  const whatsAppService = new WhatsAppBusinessService();
+
+  switch (queueName) {
+    case QUEUE_NAMES.JOB_DISCOVERY: {
+      const approved = Array.isArray(data?.approvedSources) ? data.approvedSources : undefined;
+      await discoveryService.discoverAllJobs(approved);
       break;
-    case 'job-matching':
-      logger.info(`Evaluating candidate profile match for jobId: ${task.data?.jobId}`);
+    }
+
+    case QUEUE_NAMES.JOB_VERIFICATION: {
+      await discoveryService.verifyActiveListingsBatch(data?.limit || 25);
       break;
-    case 'application-generation':
-      logger.info(`Synthesizing tailored application package for candidate: ${task.data?.userId}`);
+    }
+
+    case QUEUE_NAMES.JOB_MATCHING: {
+      if (data?.userId && data?.jobId) {
+        const [profile, job, settings] = await Promise.all([
+          CandidateProfile.findOne({ userId: data.userId }),
+          Job.findById(data.jobId),
+          AutomationSettings.findOne({ userId: data.userId }),
+        ]);
+        if (profile && job) {
+          await matchingService.evaluateMatch(profile, job, settings);
+        }
+      } else if (data?.userId) {
+        await orchestrator.runJobMatchingAgent(data.userId, data?.limit || 50);
+      }
       break;
-    case 'application-submission':
-      logger.info(`Submitting application package to ATS target: ${task.data?.applicationId}`);
+    }
+
+    case QUEUE_NAMES.APPLICATION_GENERATION:
+    case QUEUE_NAMES.APPLICATION_PREPARATION:
+    case QUEUE_NAMES.COVER_LETTER_GENERATION: {
+      if (data?.userId && data?.jobId) {
+        const [profile, job] = await Promise.all([
+          CandidateProfile.findOne({ userId: data.userId }),
+          Job.findById(data.jobId),
+        ]);
+        if (profile && job) {
+          await generationService.generateApplicationPackage(
+            profile,
+            job,
+            data?.submissionMethod || 'playwright_browser'
+          );
+        }
+      }
       break;
-    case 'recruiter-discovery':
-      logger.info(`Discovering public talent contacts for company: ${task.data?.company}`);
+    }
+
+    case QUEUE_NAMES.APPLICATION_SUBMISSION: {
+      if (!data?.applicationId) {
+        throw new Error('applicationId is required for application-submission task');
+      }
+      await submissionService.submitApplication(data.applicationId, {
+        dryRun: Boolean(data?.dryRun),
+      });
       break;
-    case 'email-outreach':
-      logger.info(`Sending personalized recruiter outreach email: ${task.data?.outreachId}`);
+    }
+
+    case QUEUE_NAMES.RECRUITER_DISCOVERY: {
+      if (data?.userId && data?.company) {
+        await recruiterService.discoverRecruiterContacts(
+          data.userId,
+          data.company,
+          data.jobTitle || 'Software Engineer'
+        );
+      }
       break;
-    case 'whatsapp-outreach':
-      logger.info(`Sending WhatsApp template notification: ${task.data?.recipientPhone}`);
+    }
+
+    case QUEUE_NAMES.EMAIL_OUTREACH: {
+      if (data?.userId && data?.recruiterId) {
+        await recruiterService.sendOutreachMessage(data.userId, data.recruiterId, data.jobId);
+      }
       break;
-    case 'email-monitoring':
-      logger.info(`Checking mailbox for recruiter interview invitations / replies.`);
+    }
+
+    case QUEUE_NAMES.WHATSAPP_OUTREACH: {
+      if (data?.userId && data?.recipientPhone) {
+        const res = await whatsAppService.sendTemplateMessage(data.userId, {
+          recipientPhone: data.recipientPhone,
+          templateName: data.templateName || 'application_submitted_alert',
+          parameters: data.parameters || [],
+        });
+        if (!res.success) {
+          throw new Error(res.error || 'WhatsApp dispatch failed');
+        }
+      }
       break;
-    case 'notifications':
-      logger.info(`Dispatching user notification: ${task.data?.notificationId}`);
+    }
+
+    case QUEUE_NAMES.EMAIL_MONITORING:
+    case QUEUE_NAMES.INTERVIEW_DETECTION: {
+      if (data?.userId) {
+        await emailMonitoring.syncUserGmailInbox(data.userId);
+      }
       break;
-    case 'analytics':
-      logger.info(`Aggregating daily performance reporting metrics.`);
+    }
+
+    case QUEUE_NAMES.NOTIFICATIONS: {
+      if (data?.userId && data?.title && data?.message) {
+        await Notification.create({
+          userId: data.userId,
+          title: data.title,
+          message: data.message,
+          type: data.type || 'info',
+          link: data.link,
+          metadata: data.metadata,
+        });
+      }
       break;
+    }
+
+    case QUEUE_NAMES.ANALYTICS: {
+      if (data?.userId) {
+        await orchestrator.runCareerAnalyticsAgent(data.userId);
+      }
+      break;
+    }
+
+    case QUEUE_NAMES.APPLICATION_TRACKING: {
+      if (data?.applicationId) {
+        await Application.findById(data.applicationId);
+      }
+      break;
+    }
+
     default:
-      logger.info(`Processing background task on queue: ${task.queueName}`);
+      logger.warn(`Unhandled queue task type: ${queueName}`);
       break;
   }
 }
 
-async function processNextTask(): Promise<boolean> {
+async function processNextMongoTask(): Promise<boolean> {
   try {
     const task = await BackgroundTask.findOneAndUpdate(
       {
@@ -78,29 +206,30 @@ async function processNextTask(): Promise<boolean> {
 
     if (!task) return false;
 
-    logger.info(`[${task.queueName}] Processing job: ${task.jobName} (Task ID: ${task._id})`);
+    logger.info(`[${task.queueName}] Executing task: ${task.jobName} (ID: ${task._id})`);
 
     try {
-      await handleTask(task);
+      await executeQueueTask(task.queueName, task.data || {});
       task.status = 'completed';
       task.completedAt = new Date();
       await task.save();
-      logger.info(`[${task.queueName}] Successfully completed job: ${task.jobName} (Task ID: ${task._id})`);
+      logger.info(`[${task.queueName}] Completed task: ${task.jobName} (ID: ${task._id})`);
     } catch (err: any) {
-      logger.error(`[${task.queueName}] Error processing job ${task.jobName}: ${err.message}`);
+      logger.error(`[${task.queueName}] Failed task ${task.jobName}: ${err.message}`);
       if (task.attempts < task.maxAttempts) {
+        const backoffMs = Math.pow(2, task.attempts) * 5000;
         task.status = 'pending';
-        task.runAt = new Date(Date.now() + 5000 * task.attempts); // Exponential retry
-      } else {
-        task.status = 'failed';
         task.lastError = err.message;
+        task.runAt = new Date(Date.now() + backoffMs);
+        await task.save();
+      } else {
+        await QueueService.getInstance().moveToDeadLetter(task._id.toString(), err.message);
       }
-      await task.save();
     }
 
     return true;
   } catch (err: any) {
-    logger.debug(`Task processing loop notice: ${err.message}`);
+    logger.debug(`MongoDB task loop notice: ${err.message}`);
     return false;
   }
 }
@@ -113,39 +242,107 @@ async function releaseStaleTasks(): Promise<void> {
       { $set: { status: 'pending', lockedBy: undefined } }
     );
     if (result.modifiedCount > 0) {
-      logger.warn(`Released ${result.modifiedCount} stale locked background tasks back to queue.`);
+      logger.warn(`Released ${result.modifiedCount} stale locked tasks back to queue.`);
     }
   } catch (err: any) {
     logger.debug(`Stale lock cleanup notice: ${err.message}`);
   }
 }
 
+async function startBullMQWorkers(): Promise<boolean> {
+  const shouldUseRedis = Boolean(config.redis.url || process.env.REDIS_HOST || config.env === 'production');
+  if (!shouldUseRedis) return false;
+
+  try {
+    const connOpts: any = config.redis.url
+      ? config.redis.url
+      : {
+          host: config.redis.host,
+          port: config.redis.port,
+          password: config.redis.password,
+        };
+
+    redisClient = new IORedis(connOpts, {
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+      lazyConnect: true,
+      retryStrategy: (times) => (times > 3 ? null : Math.min(times * 500, 2000)),
+    });
+
+    await redisClient.connect();
+
+    for (const queueName of Object.values(QUEUE_NAMES)) {
+      const worker = new Worker(
+        queueName,
+        async (job) => {
+          const taskId = job.data?.taskId;
+          if (taskId) {
+            await BackgroundTask.findByIdAndUpdate(taskId, {
+              status: 'processing',
+              lockedAt: new Date(),
+              lockedBy: workerId,
+              $inc: { attempts: 1 },
+            }).catch(() => {});
+          }
+          await executeQueueTask(queueName, job.data || {});
+          if (taskId) {
+            await BackgroundTask.findByIdAndUpdate(taskId, {
+              status: 'completed',
+              completedAt: new Date(),
+            }).catch(() => {});
+          }
+        },
+        {
+          connection: redisClient as any,
+          concurrency: config.concurrency,
+        }
+      );
+
+      worker.on('failed', async (job, err) => {
+        logger.error(`[BullMQ:${queueName}] Job ${job?.id} failed: ${err.message}`);
+        const taskId = job?.data?.taskId;
+        if (taskId && job && job.attemptsMade >= (job.opts.attempts || 3)) {
+          await QueueService.getInstance().moveToDeadLetter(taskId, err.message);
+        }
+      });
+
+      bullWorkers.push(worker);
+    }
+
+    logger.info(`Started ${bullWorkers.length} BullMQ Redis workers (concurrency=${config.concurrency}).`);
+    return true;
+  } catch (err: any) {
+    logger.warn(`BullMQ Redis unavailable (${err.message}); falling back to MongoDB queue polling.`);
+    return false;
+  }
+}
+
 async function main() {
   logger.info(`Initializing AutoApply AI Dedicated Background Worker Engine (${workerId})...`);
 
-  try {
-    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 15000 });
-    logger.info('Worker cluster connected to MongoDB database successfully.');
-  } catch (err: any) {
-    logger.warn(`Worker MongoDB notice: ${err.message}. Operating with local queue resilience.`);
-  }
+  await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 15000 });
+  logger.info('Worker cluster connected to MongoDB database successfully.');
 
-  logger.info(`Worker cluster active. Operating 100% on Persistent MongoDB Queue (Zero Redis dependency).`);
-
-  // Stale task sweep every 60 seconds
+  const redisActive = await startBullMQWorkers();
   const staleInterval = setInterval(releaseStaleTasks, 60000);
 
-  // Main task processing loop
-  while (isRunning) {
-    let hadWork = false;
-    for (let i = 0; i < config.concurrency; i++) {
-      const processed = await processNextTask();
-      if (processed) hadWork = true;
+  if (!redisActive) {
+    logger.info('Worker cluster active on MongoDB Persistent Queue with atomic distributed locking.');
+    while (isRunning) {
+      let hadWork = false;
+      for (let i = 0; i < config.concurrency; i++) {
+        const processed = await processNextMongoTask();
+        if (processed) hadWork = true;
+      }
+      if (!hadWork) {
+        await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
+      }
     }
-
-    if (!hadWork) {
-      // Sleep for polling interval
-      await new Promise((resolve) => setTimeout(resolve, config.pollIntervalMs));
+  } else {
+    // Keep alive while BullMQ workers process events, also drain any MongoDB-only pending tasks
+    while (isRunning) {
+      await processNextMongoTask();
+      await new Promise((resolve) => setTimeout(resolve, 10000));
     }
   }
 
@@ -155,14 +352,23 @@ async function main() {
 const shutdown = async () => {
   logger.info('Shutting down background workers gracefully...');
   isRunning = false;
+  for (const w of bullWorkers) {
+    await w.close().catch(() => {});
+  }
+  if (redisClient) {
+    await redisClient.quit().catch(() => {});
+  }
   await mongoose.disconnect();
-  logger.info('All workers terminated.');
+  logger.info('All workers terminated cleanly.');
   process.exit(0);
 };
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-main().catch((err) => {
-  logger.error('Worker bootstrap fatal error:', err);
-});
+if (process.env.NODE_ENV !== 'test') {
+  main().catch((err) => {
+    logger.error('Worker bootstrap fatal error:', err);
+    process.exit(1);
+  });
+}

@@ -16,16 +16,15 @@ import {
   Plus,
   Trash2,
   X,
-  AlertCircle,
   Building,
-  Calendar,
-  Globe,
-  Award
+  Globe
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { useAuthStore } from '../store/useAuthStore';
 
 export const OnboardingWizardPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuthStore();
   const [step, setStep] = useState(1);
   const [uploading, setUploading] = useState(false);
   const [reviewTab, setReviewTab] = useState<'personal' | 'experience' | 'education' | 'skills' | 'projects' | 'preferences'>('personal');
@@ -38,70 +37,67 @@ export const OnboardingWizardPage: React.FC = () => {
   const [newCountry, setNewCountry] = useState('');
 
   const [parsedProfile, setParsedProfile] = useState<any>({
-    fullName: 'Jane Doe',
-    email: 'jane@example.com',
-    phone: '+1 (555) 234-5678',
-    country: 'United States',
-    currentLocation: 'San Francisco, CA',
-    headline: 'Senior Full Stack & AI Systems Engineer',
-    yearsOfExperience: 5,
-    skills: [
-      { name: 'TypeScript', level: 'advanced', category: 'Language', yearsOfExperience: 5 },
-      { name: 'React', level: 'advanced', category: 'Frontend', yearsOfExperience: 5 },
-      { name: 'Node.js', level: 'advanced', category: 'Backend', yearsOfExperience: 5 },
-      { name: 'MongoDB', level: 'intermediate', category: 'Database', yearsOfExperience: 3 },
-      { name: 'Docker', level: 'intermediate', category: 'DevOps', yearsOfExperience: 3 },
-    ],
-    education: [
-      {
-        institution: 'Columbia University',
-        degree: 'Bachelor of Science',
-        fieldOfStudy: 'Computer Science',
-        startDate: '2016',
-        endDate: '2020',
-        grade: '3.9 GPA',
-      },
-    ],
-    workHistory: [
-      {
-        company: 'Vanguard Systems',
-        role: 'Full Stack Engineer',
-        location: 'San Francisco, CA',
-        startDate: '2020-07',
-        endDate: 'Present',
-        current: true,
-        description: 'Engineered cloud microservices and responsive web applications.',
-        achievements: [
-          'Increased system availability to 99.99% through automated failover and containerization',
-          'Reduced API response times by 45% via Redis caching and optimized database indexes',
-        ],
-        technologiesUsed: ['TypeScript', 'React', 'Node.js', 'MongoDB', 'Docker'],
-      },
-    ],
-    projects: [
-      {
-        name: 'AutoApply AI Platform',
-        description: 'Autonomous job hunting engine with ATS adapters and real-time email intelligence.',
-        role: 'Lead Architect',
-        liveUrl: 'https://autoapply.ai',
-        repoUrl: 'https://github.com/autoapply/autoapply-ai',
-        technologiesUsed: ['TypeScript', 'Node.js', 'React', 'MongoDB'],
-      },
-    ],
+    fullName: user?.fullName || '',
+    email: user?.email || '',
+    phone: '',
+    country: 'India',
+    currentLocation: '',
+    headline: '',
+    yearsOfExperience: 0,
+    skills: [],
+    education: [],
+    workHistory: [],
+    projects: [],
     preferences: {
-      desiredJobTitles: ['Senior Full Stack Engineer', 'Lead Frontend Engineer', 'Software Engineer'],
-      desiredCountries: ['United States', 'Worldwide', 'Canada', 'India'],
+      desiredJobTitles: [
+        'MERN Stack Developer',
+        'Full Stack Developer',
+        'Frontend Developer',
+        'React Developer',
+        'Backend Developer',
+        'Node.js Developer',
+        'AI Full Stack Developer',
+      ],
+      desiredCountries: ['Remote Worldwide', 'Remote Anywhere', 'India', 'Delhi NCR'],
       workplaceType: 'remote',
-      minSalary: 135000,
-      maxSalary: 175000,
-      currency: 'USD',
-      employmentTypes: ['full_time'],
+      currency: 'INR',
+      employmentTypes: ['full_time', 'internship'],
       noticePeriodDays: 30,
-      workAuthorization: ['Authorized to work in country of residence', 'Open to Remote'],
-      preferredIndustries: ['SaaS', 'Cloud', 'AI', 'FinTech'],
+      workAuthorization: [],
+      preferredIndustries: [],
     },
     isVerified: true,
   });
+
+  const applySuggestedSearchDefaults = () => {
+    const suggestedSkills = [
+      'React.js', 'JavaScript', 'HTML', 'CSS', 'Tailwind CSS',
+      'Node.js', 'Express.js', 'MongoDB', 'REST APIs', 'MySQL', 'Java', 'Git', 'GitHub',
+    ];
+    setParsedProfile((prev: any) => {
+      const existingNames = new Set((prev.skills || []).map((s: any) => s.name.toLowerCase()));
+      const mergedSkills = [
+        ...(prev.skills || []),
+        ...suggestedSkills
+          .filter((name) => !existingNames.has(name.toLowerCase()))
+          .map((name) => ({ name, level: 'intermediate', category: 'Full Stack', yearsOfExperience: 1 })),
+      ];
+      return {
+        ...prev,
+        skills: mergedSkills,
+        preferences: {
+          ...prev.preferences,
+          desiredJobTitles: [
+            'MERN Stack Developer', 'Full Stack Developer', 'Frontend Developer',
+            'React Developer', 'Backend Developer', 'Node.js Developer', 'AI Full Stack Developer',
+          ],
+          desiredCountries: ['Remote Worldwide', 'Remote Anywhere', 'India', 'Delhi NCR'],
+          workplaceType: 'remote',
+          employmentTypes: ['full_time', 'internship'],
+        },
+      };
+    });
+  };
 
   const handleResumeUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -416,6 +412,13 @@ export const OnboardingWizardPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={applySuggestedSearchDefaults}
+                  className="btn btn-sm btn-outline border-slate-700 text-slate-300 hover:bg-slate-800 rounded-xl text-xs"
+                >
+                  Load Suggested Tech Defaults
+                </button>
                 <button
                   type="button"
                   onClick={() => setStep(3)}

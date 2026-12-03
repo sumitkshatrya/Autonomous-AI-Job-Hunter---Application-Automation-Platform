@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IEmailAccountDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -20,6 +20,10 @@ export interface IEmailAccountDocument extends Document {
   dailyQuota: number;
   emailsSentToday: number;
   lastResetDate: string; // YYYY-MM-DD
+  isVerified: boolean;
+  verificationError?: string;
+  lastSyncedAt?: Date;
+  syncedMessagesCount?: number;
   isActive: boolean;
   isPrimary: boolean;
   createdAt: Date;
@@ -47,6 +51,10 @@ const EmailAccountSchema = new Schema<IEmailAccountDocument>(
     dailyQuota: { type: Number, default: 50 },
     emailsSentToday: { type: Number, default: 0 },
     lastResetDate: { type: String, default: () => new Date().toISOString().slice(0, 10) },
+    isVerified: { type: Boolean, default: false },
+    verificationError: { type: String },
+    lastSyncedAt: { type: Date },
+    syncedMessagesCount: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
     isPrimary: { type: Boolean, default: true },
   },
@@ -57,4 +65,6 @@ const EmailAccountSchema = new Schema<IEmailAccountDocument>(
 
 EmailAccountSchema.index({ userId: 1, emailAddress: 1 }, { unique: true });
 
-export const EmailAccount = model<IEmailAccountDocument>('EmailAccount', EmailAccountSchema);
+export const EmailAccount =
+  (models.EmailAccount as Model<IEmailAccountDocument>) ||
+  model<IEmailAccountDocument>('EmailAccount', EmailAccountSchema);

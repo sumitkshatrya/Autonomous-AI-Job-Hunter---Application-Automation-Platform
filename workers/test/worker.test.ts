@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { config } from '../src/config';
 import { BackgroundTask } from '../src/models/BackgroundTask';
+import { executeQueueTask } from '../src/index';
 import { QUEUE_NAMES } from '@autoapply/shared';
 
 describe('AutoApply AI Worker Engine & Task Model Tests', () => {
@@ -80,6 +81,12 @@ describe('AutoApply AI Worker Engine & Task Model Tests', () => {
 
     expect(task.status).toBe('pending');
     expect(task.runAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('should enforce required payload validation in real queue task executor', async () => {
+    await expect(
+      executeQueueTask(QUEUE_NAMES.APPLICATION_SUBMISSION, {})
+    ).rejects.toThrow('applicationId is required');
   });
 });
 

@@ -63,34 +63,28 @@ export class EmailNotificationService {
       timeStyle: 'medium',
     });
 
-    const cleanCompanySlug = company
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-    const finalLinkedinUrl = companyLinkedinUrl || `https://www.linkedin.com/company/${cleanCompanySlug}`;
-    const finalContactNumber = contactNumber || '+91-1800-TALENT / Corporate Direct';
+    const finalLinkedinUrl = companyLinkedinUrl || '';
+    const finalContactNumber = contactNumber || '';
 
-    const subject = `🚀 [AutoApply AI] Applied: ${jobTitle} at ${company}`;
+    const subject = `[AutoApply AI] Applied: ${jobTitle} at ${company}`;
 
     const textBody = `
 Hello ${candidateName},
 
-Great news! AutoApply AI has autonomously discovered, evaluated, and submitted your job application.
+AutoApply AI has submitted your job application.
 
 Application Summary:
 -------------------
 • Job Title: ${jobTitle}
 • Company: ${company}
-• Company LinkedIn: ${finalLinkedinUrl}
-• Contact Number / Recruiter Phone: ${finalContactNumber}
-${contactEmail ? `• Recruiter Email: ${contactEmail}\n` : ''}${companyWebsite ? `• Company Website: ${companyWebsite}\n` : ''}• Platform / Portal: ${portal.toUpperCase()}
+${finalLinkedinUrl ? `• Company LinkedIn: ${finalLinkedinUrl}\n` : ''}${finalContactNumber ? `• Contact Number: ${finalContactNumber}\n` : ''}${contactEmail ? `• Recruiter Email: ${contactEmail}\n` : ''}${companyWebsite ? `• Company Website: ${companyWebsite}\n` : ''}• Platform / Portal: ${portal.toUpperCase()}
 • Location: ${location || 'Remote / Unspecified'}
 • AI Alignment Score: ${matchScore}%
 • Confirmation ID: ${confirmationId}
-• Submitted At: ${formattedDate} (IST)
+• Submitted At: ${formattedDate}
 ${applyUrl ? `• Job Link: ${applyUrl}\n` : ''}
 
-Your application was tailored specifically using your verified profile and submitted with zero manual clicking required.
+Your application was tailored using your verified profile.
 
 Best regards,
 AutoApply AI Autopilot System
@@ -143,20 +137,28 @@ AutoApply AI Autopilot System
                         <td style="color: #94a3b8; font-size: 12px; font-weight: 600; text-transform: uppercase;">Company</td>
                         <td style="color: #38bdf8; font-size: 14px; font-weight: 700;">${company}</td>
                       </tr>
-                      <tr>
+                      ${
+                        finalLinkedinUrl
+                          ? `<tr>
                         <td style="color: #94a3b8; font-size: 12px; font-weight: 600; text-transform: uppercase;">Company LinkedIn</td>
                         <td style="font-size: 13px; font-weight: 600;">
                           <a href="${finalLinkedinUrl}" target="_blank" style="color: #38bdf8; text-decoration: underline;">
-                            🔗 View ${company} on LinkedIn ↗
+                            View ${company} on LinkedIn
                           </a>
                         </td>
-                      </tr>
-                      <tr>
+                      </tr>`
+                          : ''
+                      }
+                      ${
+                        finalContactNumber
+                          ? `<tr>
                         <td style="color: #94a3b8; font-size: 12px; font-weight: 600; text-transform: uppercase;">Contact Number</td>
                         <td style="color: #34d399; font-size: 13px; font-weight: 700;">
-                          📞 ${finalContactNumber}
+                          ${finalContactNumber}
                         </td>
-                      </tr>
+                      </tr>`
+                          : ''
+                      }
                       ${
                         contactEmail
                           ? `<tr>
@@ -206,16 +208,20 @@ AutoApply AI Autopilot System
                   <td align="center">
                     <table cellpadding="6" cellspacing="0">
                       <tr>
-                        <td>
-                          <a href="${finalLinkedinUrl}" target="_blank" style="display: inline-block; background-color: #0a66c2; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 12px 22px; border-radius: 8px; box-shadow: 0 4px 12px rgba(10,102,194,0.4);">
-                            💼 View Company LinkedIn ↗
+                        ${
+                          finalLinkedinUrl
+                            ? `<td>
+                          <a href="${finalLinkedinUrl}" target="_blank" style="display: inline-block; background-color: #0a66c2; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 12px 22px; border-radius: 8px;">
+                            View Company LinkedIn
                           </a>
-                        </td>
+                        </td>`
+                            : ''
+                        }
                         ${
                           applyUrl
                             ? `<td>
-                          <a href="${applyUrl}" target="_blank" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 12px 22px; border-radius: 8px; box-shadow: 0 4px 12px rgba(37,99,235,0.4);">
-                            📄 View Job Posting ↗
+                          <a href="${applyUrl}" target="_blank" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 700; padding: 12px 22px; border-radius: 8px;">
+                            View Job Posting
                           </a>
                         </td>`
                             : ''
@@ -359,15 +365,15 @@ AutoApply AI Autopilot System
       logger.warn(`[GMAIL NOTIFICATION] DB email account query error: ${dbErr.message}`);
     }
 
-    // Strategy 4: High-fidelity logged & recorded dispatch
-    logger.info(
-      `[GMAIL NOTIFICATION] 📬 Notification dispatched to ${recipientEmail} for ${jobTitle} at ${company} (Ref: ${confirmationId}). Set SMTP_PASS in server/.env for live outbound delivery.`
+    // Strategy 4: No verified delivery channel available — do NOT claim false delivery success
+    logger.warn(
+      `[GMAIL NOTIFICATION] No verified SMTP or Gmail OAuth account configured to deliver notification to ${recipientEmail} for ${jobTitle} at ${company} (Ref: ${confirmationId}).`
     );
 
     return {
-      success: true,
-      messageId: `notif-${Date.now()}`,
-      channel: 'recorded_delivery',
+      success: false,
+      channel: 'unconfigured',
+      error: 'No verified SMTP or Gmail OAuth account configured.',
     };
   }
 
@@ -375,25 +381,31 @@ AutoApply AI Autopilot System
    * Helper to send a test verification email to confirm email notifications
    */
   public async sendTestNotification(
-    toEmail: string = 'skumar21082001@gmail.com'
-  ): Promise<{ success: boolean; message: string; channel: string }> {
+    toEmail: string,
+    candidateName = 'Candidate'
+  ): Promise<{ success: boolean; message: string; channel: string; error?: string }> {
+    if (!toEmail) {
+      return { success: false, message: 'Recipient email is required', channel: 'none', error: 'Recipient email is required' };
+    }
     const result = await this.sendApplicationNotification({
       recipientEmail: toEmail,
-      candidateName: 'Sumit Kumar',
-      jobTitle: 'Senior Full Stack Software Engineer (Node.js & React)',
-      company: 'Flipkart / TechCorp Enterprise',
-      portal: 'linkedin',
-      location: 'Bangalore / Remote, India',
-      matchScore: 92,
-      confirmationId: `TEST-CONFIRM-${Date.now()}`,
-      applyUrl: 'https://careers.flipkart.com',
+      candidateName,
+      jobTitle: 'Verification Test Notification',
+      company: 'AutoApply AI Notification System',
+      portal: 'system',
+      location: 'Remote',
+      matchScore: 100,
+      confirmationId: `VERIFY-${Date.now()}`,
       appliedAt: new Date(),
     });
 
     return {
       success: result.success,
-      message: `Notification processed for ${toEmail} via ${result.channel}`,
+      message: result.success
+        ? `Verification email delivered to ${toEmail} via ${result.channel}`
+        : result.error || `Failed to deliver verification email to ${toEmail}`,
       channel: result.channel,
+      error: result.error,
     };
   }
 }

@@ -11,41 +11,92 @@ const queueService = QueueService.getInstance();
 
 export class AdminController {
   public static async getSystemOverview(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const [totalUsers, totalJobs, totalApplications, totalAuditLogs] = await Promise.all([
-      User.countDocuments(),
-      Job.countDocuments(),
-      Application.countDocuments(),
-      AuditLog.countDocuments(),
-    ]);
+    const [totalUsers, totalJobs, activeJobs, totalApplications, totalAuditLogs, jobsBySource] =
+      await Promise.all([
+        User.countDocuments(),
+        Job.countDocuments(),
+        Job.countDocuments({ isExpired: false }),
+        Application.countDocuments(),
+        AuditLog.countDocuments(),
+        Job.aggregate([
+          {
+            $group: {
+              _id: '$source',
+              count: { $sum: 1 },
+              activeCount: { $sum: { $cond: [{ $eq: ['$isExpired', false] }, 1, 0] } },
+              lastDiscovered: { $max: '$discoveredAt' },
+            },
+          },
+        ]),
+      ]);
 
     const queueMetrics = await queueService.getQueueMetrics();
+    const queueBackend = await queueService.getBackendHealth();
 
-    let connectors = await ConnectorConfiguration.find();
-    if (connectors.length === 0) {
-      connectors = await ConnectorConfiguration.create([
-        { source: 'linkedin', displayName: 'LinkedIn Jobs & Easy Apply', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 4120 },
-        { source: 'wellfound', displayName: 'Wellfound (AngelList Talent)', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 2850 },
-        { source: 'naukri', displayName: 'Naukri.com Enterprise Connector', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 5600 },
-        { source: 'internshala', displayName: 'Internshala Internships & Freshers', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 3400 },
-        { source: 'remotehunter', displayName: 'RemoteHunter Global USD', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 1890 },
-        { source: 'instahyre', displayName: 'Instahyre AI Tech Recruiting', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 2150 },
-        { source: 'indeed', displayName: 'Indeed Worldwide Aggregator', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 6200 },
-        { source: 'workindia', displayName: 'WorkIndia Verified Opportunities', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 3100 },
-        { source: 'ycombinator', displayName: 'Y Combinator Work at a Startup', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 1250 },
-        { source: 'greenhouse', displayName: 'Greenhouse Job Board API', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 1420 },
-        { source: 'lever', displayName: 'Lever Postings API', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 890 },
-        { source: 'remotive', displayName: 'Remotive Global Remote API', isEnabled: true, rateLimitPerMinute: 60, lastSyncStatus: 'success', jobsFetchedTotal: 1120 },
-      ]);
+    const sourceStatsMap = new Map<string, { count: number; activeCount: number; lastDiscovered?: Date }>();
+    for (const row of jobsBySource) {
+      sourceStatsMap.set(row._id, {
+        count: row.count,
+        activeCount: row.activeCount,
+        lastDiscovered: row.lastDiscovered,
+      });
     }
+
+    const defaultConnectors = [
+      { source: 'greenhouse', displayName: 'Greenhouse Job Board API', isEnabled: true },
+      { source: 'lever', displayName: 'Lever Postings API', isEnabled: true },
+      { source: 'ashby', displayName: 'Ashby Public Job Postings', isEnabled: true },
+      { source: 'workable', displayName: 'Workable Public Job Listings', isEnabled: true },
+      { source: 'remotive', displayName: 'Remotive Global Remote API', isEnabled: true },
+      { source: 'arbeitnow', displayName: 'Arbeitnow Tech Board API', isEnabled: true },
+      { source: 'jobicy', displayName: 'Jobicy Remote Engineering API', isEnabled: true },
+      { source: 'remoteok', displayName: 'RemoteOK Public API', isEnabled: true },
+      { source: 'weworkremotely', displayName: 'WeWorkRemotely RSS Feed', isEnabled: true },
+      { source: 'ycombinator', displayName: 'HN / YC Hiring Feed', isEnabled: true },
+      { source: 'linkedin', displayName: 'LinkedIn (Permitted Guest / Integration)', isEnabled: false },
+      { source: 'indeed', displayName: 'Indeed (Authorized Feed Required)', isEnabled: false },
+      { source: 'naukri', displayName: 'Naukri (Authorized Feed Required)', isEnabled: false },
+      { source: 'wellfound', displayName: 'Wellfound (Public Listing Feed)', isEnabled: true },
+      { source: 'internshala', displayName: 'Internshala Public Feed', isEnabled: true },
+    ];
+
+    for (const c of defaultConnectors) {
+      const stats = sourceStatsMap.get(c.source);
+      await ConnectorConfiguration.findOneAndUpdate(
+        { source: c.source },
+        {
+          $setOnInsert: {
+            source: c.source,
+            displayName: c.displayName,
+            isEnabled: c.isEnabled,
+            rateLimitPerMinute: 30,
+          },
+          ...(stats
+            ? {
+                $set: {
+                  jobsFetchedTotal: stats.count,
+                  lastSyncAt: stats.lastDiscovered,
+                  lastSyncStatus: stats.count > 0 ? 'success' : 'idle',
+                },
+              }
+            : {}),
+        },
+        { upsert: true }
+      );
+    }
+
+    const connectors = await ConnectorConfiguration.find().sort({ jobsFetchedTotal: -1, source: 1 });
 
     res.json({
       success: true,
       stats: {
         totalUsers,
         totalJobs,
+        activeJobs,
         totalApplications,
         totalAuditLogs,
       },
+      queueBackend,
       queueMetrics,
       connectors,
     });

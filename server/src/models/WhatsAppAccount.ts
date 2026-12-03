@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface IWhatsAppAccountDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -17,6 +17,9 @@ export interface IWhatsAppAccountDocument extends Document {
   dailyQuota: number;
   messagesSentToday: number;
   lastResetDate: string;
+  isVerified: boolean;
+  lastVerifiedAt?: Date;
+  verificationError?: string;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -35,21 +38,23 @@ const WhatsAppAccountSchema = new Schema<IWhatsAppAccountDocument>(
       {
         name: { type: String, required: true },
         language: { type: String, default: 'en_US' },
-        status: { type: String, default: 'APPROVED' },
+        status: { type: String, default: 'PENDING' },
         category: { type: String, default: 'UTILITY' },
       },
     ],
     dailyQuota: { type: Number, default: 25 },
     messagesSentToday: { type: Number, default: 0 },
     lastResetDate: { type: String, default: () => new Date().toISOString().slice(0, 10) },
-    isActive: { type: Boolean, default: true },
+    isVerified: { type: Boolean, default: false },
+    lastVerifiedAt: { type: Date },
+    verificationError: { type: String },
+    isActive: { type: Boolean, default: false },
   },
   {
     timestamps: true,
   }
 );
 
-export const WhatsAppAccount = model<IWhatsAppAccountDocument>(
-  'WhatsAppAccount',
-  WhatsAppAccountSchema
-);
+export const WhatsAppAccount =
+  (models.WhatsAppAccount as Model<IWhatsAppAccountDocument>) ||
+  model<IWhatsAppAccountDocument>('WhatsAppAccount', WhatsAppAccountSchema);

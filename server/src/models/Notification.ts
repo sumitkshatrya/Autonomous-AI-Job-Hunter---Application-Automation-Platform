@@ -1,4 +1,4 @@
-import { Schema, model, Document } from 'mongoose';
+import { Schema, model, models, Model, Document } from 'mongoose';
 
 export interface INotificationDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -35,4 +35,6 @@ const NotificationSchema = new Schema<INotificationDocument>(
 
 NotificationSchema.index({ userId: 1, isRead: 1, createdAt: -1 });
 
-export const Notification = model<INotificationDocument>('Notification', NotificationSchema);
+export const Notification =
+  (models.Notification as Model<INotificationDocument>) ||
+  model<INotificationDocument>('Notification', NotificationSchema);

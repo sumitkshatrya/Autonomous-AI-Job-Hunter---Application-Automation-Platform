@@ -11,7 +11,14 @@ const sanitizedMongoUri = rawMongoUri.replace(/\/([^/?]+)(\?|$)/, (_match, dbNam
 });
 
 export const config = {
+  env: process.env.NODE_ENV || 'development',
   mongoUri: sanitizedMongoUri,
+  redis: {
+    url: process.env.REDIS_URL || '',
+    host: process.env.REDIS_HOST || '127.0.0.1',
+    port: parseInt(process.env.REDIS_PORT || '6379', 10),
+    password: process.env.REDIS_PASSWORD || undefined,
+  },
   concurrency: parseInt(process.env.WORKER_CONCURRENCY || '5', 10),
   pollIntervalMs: parseInt(process.env.WORKER_POLL_INTERVAL_MS || '2000', 10),
 };

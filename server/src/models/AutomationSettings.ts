@@ -1,5 +1,5 @@
-import { Schema, model, Document } from 'mongoose';
-import { IScoringWeights, WorkplaceType } from '@autoapply/shared';
+import { Schema, model, models, Model, Document } from 'mongoose';
+import { IScoringWeights, WorkplaceType, JobSource, IWorkingHoursConfig } from '@autoapply/shared';
 
 export interface IAutomationSettingsDocument extends Document {
   userId: Schema.Types.ObjectId;
@@ -12,6 +12,8 @@ export interface IAutomationSettingsDocument extends Document {
   dailyWhatsAppLimit: number;
   scoringWeights: IScoringWeights;
   allowedWorkplaceTypes: WorkplaceType[];
+  approvedSources: JobSource[];
+  workingHours: IWorkingHoursConfig;
   sendRecruiterOutreach: boolean;
   sendWhatsAppAlerts: boolean;
   sendEmailAlerts: boolean;
@@ -26,11 +28,11 @@ const AutomationSettingsSchema = new Schema<IAutomationSettingsDocument>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
-    enabled: { type: Boolean, default: true, index: true },
+    enabled: { type: Boolean, default: false, index: true },
     discoveryFrequencyHours: { type: Number, default: 1 },
     autoApplyThreshold: { type: Number, default: 75 },
-    dailyApplicationLimit: { type: Number, default: 50 },
-    dailyEmailOutreachLimit: { type: Number, default: 25 },
+    dailyApplicationLimit: { type: Number, default: 25 },
+    dailyEmailOutreachLimit: { type: Number, default: 15 },
     dailyWhatsAppLimit: { type: Number, default: 10 },
     scoringWeights: {
       skills: { type: Number, default: 35 },
@@ -41,10 +43,20 @@ const AutomationSettingsSchema = new Schema<IAutomationSettingsDocument>(
       keywords: { type: Number, default: 5 },
     },
     allowedWorkplaceTypes: [{ type: String, enum: ['remote', 'hybrid', 'onsite', 'any'], default: ['remote', 'hybrid'] }],
-    sendRecruiterOutreach: { type: Boolean, default: true },
-    sendWhatsAppAlerts: { type: Boolean, default: true },
+    approvedSources: {
+      type: [String],
+      default: ['greenhouse', 'lever', 'ashby', 'workable', 'remotive', 'arbeitnow', 'jobicy', 'remoteok', 'weworkremotely', 'ycombinator'],
+    },
+    workingHours: {
+      enabled: { type: Boolean, default: false },
+      startHour: { type: Number, default: 8, min: 0, max: 23 },
+      endHour: { type: Number, default: 22, min: 0, max: 23 },
+      timezone: { type: String, default: 'UTC' },
+    },
+    sendRecruiterOutreach: { type: Boolean, default: false },
+    sendWhatsAppAlerts: { type: Boolean, default: false },
     sendEmailAlerts: { type: Boolean, default: true },
-    notificationEmail: { type: String, default: 'skumar21082001@gmail.com' },
+    notificationEmail: { type: String },
     requireApprovalBeforeSubmit: { type: Boolean, default: false },
     lastAutonomousRunAt: { type: Date },
   },
@@ -53,7 +65,6 @@ const AutomationSettingsSchema = new Schema<IAutomationSettingsDocument>(
   }
 );
 
-export const AutomationSettings = model<IAutomationSettingsDocument>(
-  'AutomationSettings',
-  AutomationSettingsSchema
-);
+export const AutomationSettings =
+  (models.AutomationSettings as Model<IAutomationSettingsDocument>) ||
+  model<IAutomationSettingsDocument>('AutomationSettings', AutomationSettingsSchema);

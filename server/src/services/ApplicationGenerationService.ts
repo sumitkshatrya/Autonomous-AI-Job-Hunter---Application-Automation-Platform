@@ -24,10 +24,11 @@ export class ApplicationGenerationService {
   public async generateApplicationPackage(
     profile: ICandidateProfileDocument,
     job: IJobDocument,
-    submissionMethod: SubmissionMethod = 'greenhouse_api'
+    submissionMethod: SubmissionMethod = 'playwright_browser'
   ): Promise<IApplicationDocument> {
+    const idempotencyKey = `${profile.userId.toString()}:${job._id.toString()}`;
     const existing = await Application.findOne({ userId: profile.userId, jobId: job._id });
-    if (existing && existing.status !== 'failed' && existing.status !== 'draft') {
+    if (existing && !['failed', 'draft'].includes(existing.status)) {
       return existing;
     }
 
@@ -42,7 +43,8 @@ export class ApplicationGenerationService {
         baseResume,
         job.title,
         job.description,
-        job._id.toString()
+        job._id.toString(),
+        job.skillsRequired || []
       );
       tailoredResumeVersionId = version._id;
       tailoredResumeContent = version.formattedMarkdownContent;
@@ -61,6 +63,7 @@ export class ApplicationGenerationService {
         userId: profile.userId,
         organizationId: profile.organizationId,
         jobId: job._id,
+        idempotencyKey,
         tailoredResumeId: tailoredResumeVersionId,
         tailoredResumeContent,
         coverLetter,
@@ -68,16 +71,24 @@ export class ApplicationGenerationService {
         status: 'ready',
         submissionMethod,
         isFactuallyVerified: true,
+        executionLogs: [
+          {
+            timestamp: new Date().toISOString(),
+            level: 'info',
+            step: 'package_generation',
+            message: 'Tailored resume, cover letter, and verified screening answers prepared.',
+          },
+        ],
         timeline: [
           {
             status: 'draft',
-            changedAt: new Date(Date.now() - 60000),
+            changedAt: new Date(Date.now() - 1000),
             notes: 'Application draft synthesized by AI Application Generation Agent',
           },
           {
             status: 'ready',
             changedAt: new Date(),
-            notes: 'Factual verification passed. Ready for autonomous submission.',
+            notes: 'Factual verification passed. Ready for submission.',
           },
         ],
       },
