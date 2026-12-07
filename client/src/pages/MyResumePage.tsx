@@ -20,6 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { ResumeStudioPanel } from '../components/ResumeStudioPanel';
 
 export const MyResumePage: React.FC = () => {
   const [profile, setProfile] = useState<any>(null);
@@ -987,6 +988,8 @@ export const MyResumePage: React.FC = () => {
           )}
         </>
       )}
+
+      <ResumeStudioPanel />
     </div>
   );
 };

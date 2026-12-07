@@ -72,6 +72,7 @@ export const CandidateProfileOnboardingSchema = z.object({
   country: z.string().optional().default('India'),
   currentLocation: z.string().optional().default(''),
   headline: z.string().optional().default('Software Professional'),
+  careerGoals: z.string().optional().default(''),
   yearsOfExperience: z.union([z.number(), z.string()]).transform((val) => {
     const num = typeof val === 'string' ? parseFloat(val) : val;
     return isNaN(num) ? 0 : Math.max(0, num);
@@ -80,6 +81,19 @@ export const CandidateProfileOnboardingSchema = z.object({
   education: z.array(EducationSchema).default([]),
   workHistory: z.array(WorkExperienceSchema).default([]),
   projects: z.array(ProjectSchema).default([]),
+  certifications: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        issuer: z.string().optional().default(''),
+        issueDate: z.string().optional().default(''),
+        expiryDate: z.string().optional().default(''),
+        credentialId: z.string().optional().default(''),
+        credentialUrl: z.string().optional().default(''),
+      })
+    )
+    .optional()
+    .default([]),
   preferences: CandidatePreferencesSchema.optional().default({
     desiredJobTitles: ['Software Engineer'],
     desiredCountries: ['India', 'United States'],
@@ -178,4 +192,80 @@ export const JobSearchPreferenceSchema = z.object({
   maxLpa: z.number().min(0).optional(),
   indiaFirst: z.boolean().default(true),
   isDefault: z.boolean().default(true),
+});
+
+export const CandidateFactCreateSchema = z.object({
+  category: z.enum([
+    'skill',
+    'experience',
+    'education',
+    'project',
+    'certification',
+    'preference',
+    'authorization',
+    'goal',
+    'contact',
+  ]),
+  label: z.string().min(1).max(160),
+  value: z.string().min(1).max(2000),
+  structuredData: z.record(z.any()).optional(),
+  verificationStatus: z.enum(['pending', 'verified', 'edited', 'rejected']).default('verified'),
+});
+
+export const CandidateFactVerifySchema = z.object({
+  action: z.enum(['verified', 'edited', 'rejected', 'restored']),
+  label: z.string().min(1).max(160).optional(),
+  value: z.string().min(1).max(2000).optional(),
+  structuredData: z.record(z.any()).optional(),
+  note: z.string().max(500).optional(),
+});
+
+export const CareerMemoryUpdateSchema = z.object({
+  headline: z.string().max(240).optional(),
+  summary: z.string().max(2000).optional(),
+  careerGoals: z.string().max(2000).optional(),
+  targetRoles: z.array(z.string()).optional(),
+  preferredLocations: z.array(z.string()).optional(),
+  workplacePreference: z.enum(['remote', 'hybrid', 'onsite', 'any']).optional(),
+  salaryExpectation: z
+    .object({
+      minAnnualInr: z.number().min(0).optional(),
+      maxAnnualInr: z.number().min(0).optional(),
+      minLpa: z.number().min(0).optional(),
+      maxLpa: z.number().min(0).optional(),
+      currency: z.string().default('INR'),
+    })
+    .optional(),
+  noticePeriodDays: z.number().min(0).max(365).optional(),
+  workAuthorization: z.array(z.string()).optional(),
+  certifications: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        issuer: z.string().optional(),
+        issueDate: z.string().optional(),
+        credentialId: z.string().optional(),
+      })
+    )
+    .optional(),
+  approvedMemoryNotes: z
+    .array(
+      z.object({
+        noteId: z.string().min(1),
+        category: z.enum(['goal', 'preference', 'experience_context', 'salary', 'availability', 'constraint']),
+        content: z.string().min(1).max(1000),
+        approvedByUser: z.boolean().default(true),
+        source: z.enum(['user', 'resume', 'ai_extracted']).default('user'),
+      })
+    )
+    .optional(),
+});
+
+export const AtsAnalyzeRequestSchema = z.object({
+  jobId: z.string().optional(),
+  resumeId: z.string().optional(),
+  resumeVersionId: z.string().optional(),
+  jobTitle: z.string().min(2).max(200).optional(),
+  jobDescription: z.string().min(20).optional(),
+  requiredSkills: z.array(z.string()).optional(),
 });

@@ -25,3 +25,7 @@ export * from './JobSourceHealth';
 export * from './Company';
 export * from './JobVerification';
 export * from './JobSearchPreference';
+export * from './CareerMemory';
+export * from './CandidateFact';
+export * from './FactVerification';
+export * from './DocumentGenerationHistory';

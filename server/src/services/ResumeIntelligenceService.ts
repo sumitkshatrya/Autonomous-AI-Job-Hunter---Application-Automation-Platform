@@ -1114,4 +1114,165 @@ ${projectsSection ? `\n## Key Projects\n${projectsSection}\n` : ''}${educationSe
     parsed.completeness = this.calculateCompleteness(parsed);
     return parsed;
   }
+
+  /**
+   * Standalone ATS & Missing-Skill Gap Analysis comparing candidate resume/profile
+   * against any target job description without inventing candidate facts.
+   */
+  public analyzeResumeAgainstJob(params: {
+    resumeText: string;
+    candidateSkills: string[];
+    jobTitle: string;
+    jobDescription: string;
+    requiredSkills?: string[];
+  }): {
+    atsScore: number;
+    keywordMatchRate: number;
+    matchedKeywords: string[];
+    missingKeywords: string[];
+    missingSkills: string[];
+    sectionChecks: Array<{ check: string; passed: boolean; detail: string }>;
+    recommendations: string[];
+  } {
+    const jdKeywords = Array.from(
+      new Set([
+        ...(params.requiredSkills || []).map((s) => s.trim()).filter(Boolean),
+        ...this.extractKeywordsFromJD(`${params.jobTitle}\n${params.jobDescription}`),
+      ])
+    ).slice(0, 35);
+
+    const lowerResume = (params.resumeText || '').toLowerCase();
+    const candidateLower = new Set(params.candidateSkills.map((s) => s.toLowerCase()));
+
+    const matchedKeywords: string[] = [];
+    const missingKeywords: string[] = [];
+
+    for (const kw of jdKeywords) {
+      const k = kw.toLowerCase();
+      if (candidateLower.has(k) || lowerResume.includes(k)) {
+        matchedKeywords.push(kw);
+      } else {
+        missingKeywords.push(kw);
+      }
+    }
+
+    const reqLower = (params.requiredSkills || []).map((s) => s.trim()).filter(Boolean);
+    const missingSkills = reqLower.filter(
+      (req) => !candidateLower.has(req.toLowerCase()) && !lowerResume.includes(req.toLowerCase())
+    );
+
+    const keywordMatchRate =
+      jdKeywords.length > 0 ? Math.round((matchedKeywords.length / jdKeywords.length) * 100) : 70;
+
+    const hasQuantifiedMetrics = /\b\d+(?:\.\d+)?%|\b\d+x\b|\b\d{2,}\+?\s*(?:users|ms|requests|rps|clients|projects)\b/i.test(
+      params.resumeText
+    );
+    const hasLinks = /github\.com|linkedin\.com|https?:\/\//i.test(params.resumeText);
+    const wordCount = (params.resumeText || '').split(/\s+/).filter(Boolean).length;
+    const goodLength = wordCount >= 120 && wordCount <= 1200;
+
+    const sectionChecks = [
+      {
+        check: 'Target Keyword Alignment',
+        passed: keywordMatchRate >= 55,
+        detail: `${matchedKeywords.length} of ${jdKeywords.length} target keywords present (${keywordMatchRate}%)`,
+      },
+      {
+        check: 'Quantified Impact Metrics',
+        passed: hasQuantifiedMetrics,
+        detail: hasQuantifiedMetrics
+          ? 'Detected measurable outcomes (%, latency, scale, or throughput).'
+          : 'Add factual numbers (latency reduction, test coverage %, or active users) to experience/project bullets.',
+      },
+      {
+        check: 'Portfolio / Verification Links',
+        passed: hasLinks,
+        detail: hasLinks
+          ? 'Detected external portfolio/GitHub/LinkedIn links.'
+          : 'Include verified GitHub or portfolio URLs for engineering screening.',
+      },
+      {
+        check: 'ATS Readability & Length',
+        passed: goodLength,
+        detail: `Current resume text length is ${wordCount} words (recommended 150–900 words).`,
+      },
+    ];
+
+    const checkBonus =
+      (hasQuantifiedMetrics ? 8 : 0) + (hasLinks ? 5 : 0) + (goodLength ? 7 : 0);
+    const atsScore = Math.max(0, Math.min(100, Math.round(keywordMatchRate * 0.8 + checkBonus)));
+
+    const recommendations: string[] = [];
+    if (missingSkills.length > 0) {
+      recommendations.push(
+        `Missing verified skills requested by role: ${missingSkills.slice(0, 6).join(', ')}. Add only if you genuinely possess them or plan targeted upskilling.`
+      );
+    }
+    if (!hasQuantifiedMetrics) {
+      recommendations.push('Quantify existing verified project outcomes with real latency, scale, or accuracy metrics.');
+    }
+    if (keywordMatchRate < 60) {
+      recommendations.push('Mirror exact phrasing from the job description where your genuine experience already overlaps.');
+    }
+
+    return {
+      atsScore,
+      keywordMatchRate,
+      matchedKeywords,
+      missingKeywords,
+      missingSkills,
+      sectionChecks,
+      recommendations,
+    };
+  }
+
+  /**
+   * Compare two ResumeVersion snapshots side-by-side (ATS delta, skill diffs, keyword resolution).
+   */
+  public compareResumeVersions(
+    baseVersion: IResumeVersionDocument,
+    targetVersion: IResumeVersionDocument
+  ): {
+    baseId: string;
+    targetId: string;
+    atsScoreDelta: number;
+    qualityScoreDelta: number;
+    addedSkills: string[];
+    removedSkills: string[];
+    newlyMatchedKeywords: string[];
+    resolvedMissingKeywords: string[];
+    headlineChanged: boolean;
+    summaryChanged: boolean;
+    bulletChangesCount: number;
+  } {
+    const baseSkills = new Set((baseVersion.highlightedSkills || []).map((s) => s.trim()));
+    const targetSkills = new Set((targetVersion.highlightedSkills || []).map((s) => s.trim()));
+
+    const addedSkills = Array.from(targetSkills).filter((s) => !baseSkills.has(s));
+    const removedSkills = Array.from(baseSkills).filter((s) => !targetSkills.has(s));
+
+    const baseMatched = new Set((baseVersion.matchedKeywords || []).map((s) => s.toLowerCase()));
+    const newlyMatchedKeywords = (targetVersion.matchedKeywords || []).filter(
+      (kw) => !baseMatched.has(kw.toLowerCase())
+    );
+
+    const targetMissing = new Set((targetVersion.missingKeywords || []).map((s) => s.toLowerCase()));
+    const resolvedMissingKeywords = (baseVersion.missingKeywords || []).filter(
+      (kw) => !targetMissing.has(kw.toLowerCase())
+    );
+
+    return {
+      baseId: baseVersion._id.toString(),
+      targetId: targetVersion._id.toString(),
+      atsScoreDelta: (targetVersion.atsScore ?? 0) - (baseVersion.atsScore ?? 0),
+      qualityScoreDelta: (targetVersion.qualityScore ?? 0) - (baseVersion.qualityScore ?? 0),
+      addedSkills,
+      removedSkills,
+      newlyMatchedKeywords,
+      resolvedMissingKeywords,
+      headlineChanged: baseVersion.tailoredHeadline !== targetVersion.tailoredHeadline,
+      summaryChanged: baseVersion.tailoredSummary !== targetVersion.tailoredSummary,
+      bulletChangesCount: targetVersion.tailoredBulletPoints?.length || 0,
+    };
+  }
 }

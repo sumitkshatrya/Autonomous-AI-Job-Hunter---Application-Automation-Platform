@@ -1,13 +1,25 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
 import { AuthenticatedRequest } from '../middleware/auth';
-import { CandidateProfile } from '../models/CandidateProfile';
-import { Resume } from '../models/Resume';
-import { ResumeVersion } from '../models/ResumeVersion';
+import {
+  CandidateProfile,
+  DocumentGenerationHistory,
+  Job,
+  Resume,
+  ResumeVersion,
+} from '../models';
+import { CareerTwinService } from '../services/CareerTwinService';
 import { ResumeIntelligenceService } from '../services/ResumeIntelligenceService';
-import { CandidateProfileOnboardingSchema } from '@autoapply/shared';
+import {
+  AtsAnalyzeRequestSchema,
+  CandidateFactCreateSchema,
+  CandidateFactVerifySchema,
+  CandidateProfileOnboardingSchema,
+  CareerMemoryUpdateSchema,
+} from '@autoapply/shared';
 
 const resumeService = new ResumeIntelligenceService();
+const careerTwinService = CareerTwinService.getInstance();
 
 export class ProfileController {
   public static async getProfile(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -84,6 +96,13 @@ export class ProfileController {
       { upsert: true, new: true }
     );
 
+    await careerTwinService.syncFromProfileAndResume(
+      req.userId!,
+      req.organizationId,
+      undefined,
+      'profile_sync'
+    );
+
     res.json({
       success: true,
       message: 'Candidate profile updated and verified successfully',
@@ -150,6 +169,13 @@ export class ProfileController {
       { upsert: true, new: true }
     );
 
+    await careerTwinService.syncFromProfileAndResume(
+      req.userId!,
+      req.organizationId,
+      resumeDoc._id.toString(),
+      'resume_upload'
+    );
+
     res.json({
       success: true,
       message: 'Resume parsed and candidate profile verified successfully',
@@ -196,6 +222,21 @@ export class ProfileController {
 
     if (format === 'docx') {
       const buffer = await resumeService.buildDocxBuffer(version, details);
+      await DocumentGenerationHistory.create({
+        userId: req.userId,
+        organizationId: req.organizationId,
+        jobId: version.jobId,
+        resumeId: version.baseResumeId,
+        resumeVersionId: version._id,
+        documentType: 'docx_export',
+        format: 'docx',
+        title: `DOCX Export: ${version.tailoredHeadline}`,
+        atsScore: version.atsScore,
+        matchedKeywords: version.matchedKeywords || [],
+        missingKeywords: version.missingKeywords || [],
+        factGrounded: version.isFactuallyAccurate,
+        unverifiedClaimsBlocked: [],
+      });
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
       res.setHeader('Content-Disposition', `attachment; filename="tailored-resume-${version._id}.docx"`);
       res.send(buffer);
@@ -203,8 +244,282 @@ export class ProfileController {
     }
 
     const pdfBuffer = await resumeService.buildPdfBuffer(version, details);
+    await DocumentGenerationHistory.create({
+      userId: req.userId,
+      organizationId: req.organizationId,
+      jobId: version.jobId,
+      resumeId: version.baseResumeId,
+      resumeVersionId: version._id,
+      documentType: 'pdf_export',
+      format: 'pdf',
+      title: `PDF Export: ${version.tailoredHeadline}`,
+      atsScore: version.atsScore,
+      matchedKeywords: version.matchedKeywords || [],
+      missingKeywords: version.missingKeywords || [],
+      factGrounded: version.isFactuallyAccurate,
+      unverifiedClaimsBlocked: [],
+    });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="tailored-resume-${version._id}.pdf"`);
     res.send(pdfBuffer);
+  }
+
+  public static async getCareerTwin(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const twin = await careerTwinService.getCareerTwin(req.userId!);
+    res.json({ success: true, ...twin });
+  }
+
+  public static async syncCareerTwin(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const latestResume = await Resume.findOne({ userId: req.userId }).sort({ createdAt: -1 });
+    const result = await careerTwinService.syncFromProfileAndResume(
+      req.userId!,
+      req.organizationId,
+      latestResume?._id?.toString(),
+      'profile_sync'
+    );
+    res.json({ success: true, ...result });
+  }
+
+  public static async updateCareerMemory(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const validated = CareerMemoryUpdateSchema.parse(req.body);
+    const memory = await careerTwinService.updateCareerMemory(
+      req.userId!,
+      req.organizationId,
+      validated
+    );
+    res.json({ success: true, memory });
+  }
+
+  public static async addFact(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const validated = CandidateFactCreateSchema.parse(req.body);
+    const result = await careerTwinService.addManualFact(
+      req.userId!,
+      req.organizationId,
+      validated
+    );
+    res.status(201).json({ success: true, ...result });
+  }
+
+  public static async verifyOrEditFact(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.factId)) {
+      res.status(400).json({ success: false, message: 'Invalid fact ID' });
+      return;
+    }
+    const validated = CandidateFactVerifySchema.parse(req.body);
+    const result = await careerTwinService.verifyOrEditFact(
+      req.userId!,
+      req.params.factId,
+      validated
+    );
+    res.json({ success: true, ...result });
+  }
+
+  public static async listResumeVersions(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const versions = await ResumeVersion.find({ userId: req.userId })
+      .populate('jobId', 'title company location')
+      .sort({ createdAt: -1 })
+      .limit(50);
+    res.json({ success: true, versions });
+  }
+
+  public static async analyzeResumeStudio(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const validated = AtsAnalyzeRequestSchema.parse(req.body);
+    const profile = await CandidateProfile.findOne({ userId: req.userId });
+    if (!profile) {
+      res.status(404).json({ success: false, message: 'Candidate profile required before ATS analysis' });
+      return;
+    }
+
+    let resumeText = '';
+    if (validated.resumeVersionId && mongoose.Types.ObjectId.isValid(validated.resumeVersionId)) {
+      const rv = await ResumeVersion.findOne({ _id: validated.resumeVersionId, userId: req.userId });
+      if (rv) resumeText = rv.formattedMarkdownContent;
+    } else if (validated.resumeId && mongoose.Types.ObjectId.isValid(validated.resumeId)) {
+      const r = await Resume.findOne({ _id: validated.resumeId, userId: req.userId });
+      if (r) resumeText = r.rawExtractedText;
+    } else {
+      const primary = await Resume.findOne({ userId: req.userId }).sort({ isPrimary: -1, createdAt: -1 });
+      if (primary) {
+        resumeText = primary.rawExtractedText;
+      } else {
+        resumeText = [
+          profile.fullName,
+          profile.headline,
+          profile.skills.map((s) => s.name).join(', '),
+          ...profile.workHistory.map((w) => `${w.role} ${w.company} ${w.description} ${(w.achievements || []).join(' ')}`),
+          ...profile.projects.map((p) => `${p.name} ${p.description}`),
+        ].join('\n');
+      }
+    }
+
+    let jobTitle = validated.jobTitle || 'Software Engineer';
+    let jobDescription = validated.jobDescription || '';
+    let requiredSkills = validated.requiredSkills || [];
+    let resolvedJobId: string | undefined;
+
+    if (validated.jobId && mongoose.Types.ObjectId.isValid(validated.jobId)) {
+      const job = await Job.findById(validated.jobId);
+      if (job) {
+        jobTitle = job.title;
+        jobDescription = job.description;
+        requiredSkills = job.skillsRequired || [];
+        resolvedJobId = job._id.toString();
+      }
+    }
+
+    if (!jobDescription.trim()) {
+      res.status(400).json({ success: false, message: 'Provide either a valid jobId or jobDescription' });
+      return;
+    }
+
+    const analysis = resumeService.analyzeResumeAgainstJob({
+      resumeText,
+      candidateSkills: (profile.skills || []).map((s) => s.name),
+      jobTitle,
+      jobDescription,
+      requiredSkills,
+    });
+
+    await DocumentGenerationHistory.create({
+      userId: req.userId,
+      organizationId: req.organizationId,
+      jobId: resolvedJobId,
+      documentType: 'ats_analysis',
+      format: 'json',
+      title: `ATS Analysis: ${jobTitle}`,
+      atsScore: analysis.atsScore,
+      matchedKeywords: analysis.matchedKeywords,
+      missingKeywords: analysis.missingKeywords,
+      factGrounded: true,
+      unverifiedClaimsBlocked: [],
+    });
+
+    res.json({ success: true, jobTitle, analysis });
+  }
+
+  public static async tailorResumeStudio(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const validated = AtsAnalyzeRequestSchema.parse(req.body);
+    const [profile, baseResume] = await Promise.all([
+      CandidateProfile.findOne({ userId: req.userId }),
+      Resume.findOne({ userId: req.userId }).sort({ isPrimary: -1, createdAt: -1 }),
+    ]);
+
+    if (!profile) {
+      res.status(404).json({ success: false, message: 'Candidate profile required' });
+      return;
+    }
+
+    let targetJob: any = null;
+    if (validated.jobId && mongoose.Types.ObjectId.isValid(validated.jobId)) {
+      targetJob = await Job.findById(validated.jobId);
+    }
+
+    if (!targetJob && validated.jobDescription) {
+      targetJob = {
+        _id: undefined,
+        title: validated.jobTitle || 'Target Role',
+        company: 'Target Employer',
+        description: validated.jobDescription,
+        skillsRequired: validated.requiredSkills || [],
+      };
+    }
+
+    if (!targetJob) {
+      res.status(400).json({ success: false, message: 'Provide either a valid jobId or jobDescription' });
+      return;
+    }
+
+    const ensuredBaseResume =
+      baseResume ||
+      (await Resume.create({
+        userId: req.userId,
+        organizationId: req.organizationId,
+        originalFileName: 'profile-snapshot.txt',
+        storageKey: `resumes/${req.userId}/profile-snapshot-${Date.now()}.txt`,
+        mimeType: 'text/plain',
+        fileSizeBytes: 512,
+        rawExtractedText: `${profile.fullName}\n${profile.headline}\n${profile.skills.map((s) => s.name).join(', ')}`,
+        parsedProfileSnapshot: {
+          fullName: profile.fullName,
+          skills: profile.skills,
+          workHistory: profile.workHistory,
+          education: profile.education,
+          projects: profile.projects,
+        },
+        isPrimary: true,
+      }));
+
+    const tailored = await resumeService.tailorResumeForJob(
+      req.userId!,
+      ensuredBaseResume,
+      targetJob.title,
+      targetJob.description,
+      targetJob._id ? targetJob._id.toString() : undefined,
+      targetJob.skillsRequired || []
+    );
+
+    const guard = await careerTwinService.guardNoHallucinatedFacts(
+      req.userId!,
+      tailored.highlightedSkills || [],
+      (profile.skills || []).map((s) => s.name)
+    );
+    if (guard.blockedClaims.length > 0) {
+      tailored.highlightedSkills = guard.verifiedOnlySkills;
+      tailored.isFactuallyAccurate = true;
+      await tailored.save();
+    }
+
+    await DocumentGenerationHistory.create({
+      userId: req.userId,
+      organizationId: req.organizationId,
+      jobId: validated.jobId && mongoose.Types.ObjectId.isValid(validated.jobId) ? validated.jobId : undefined,
+      resumeId: ensuredBaseResume._id,
+      resumeVersionId: tailored._id,
+      documentType: 'tailored_resume',
+      format: 'markdown',
+      title: `Tailored Resume: ${targetJob.title}${targetJob.company ? ` @ ${targetJob.company}` : ''}`,
+      atsScore: tailored.atsScore,
+      matchedKeywords: tailored.matchedKeywords || [],
+      missingKeywords: tailored.missingKeywords || [],
+      factGrounded: guard.factGrounded,
+      unverifiedClaimsBlocked: guard.blockedClaims,
+    });
+
+    res.status(201).json({
+      success: true,
+      version: tailored,
+      hallucinationGuard: guard,
+    });
+  }
+
+  public static async compareResumeVersions(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const baseId = req.query.baseId as string;
+    const targetId = req.query.targetId as string;
+
+    if (!mongoose.Types.ObjectId.isValid(baseId) || !mongoose.Types.ObjectId.isValid(targetId)) {
+      res.status(400).json({ success: false, message: 'Valid baseId and targetId query params are required' });
+      return;
+    }
+
+    const [baseVersion, targetVersion] = await Promise.all([
+      ResumeVersion.findOne({ _id: baseId, userId: req.userId }),
+      ResumeVersion.findOne({ _id: targetId, userId: req.userId }),
+    ]);
+
+    if (!baseVersion || !targetVersion) {
+      res.status(404).json({ success: false, message: 'One or both resume versions were not found' });
+      return;
+    }
+
+    const comparison = resumeService.compareResumeVersions(baseVersion, targetVersion);
+    res.json({ success: true, comparison, baseVersion, targetVersion });
+  }
+
+  public static async getDocumentHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const history = await DocumentGenerationHistory.find({ userId: req.userId })
+      .populate('jobId', 'title company')
+      .sort({ createdAt: -1 })
+      .limit(50);
+    res.json({ success: true, history });
   }
 }

@@ -14,6 +14,8 @@ import { RegisterPage } from '../src/pages/RegisterPage';
 import { BillingPage } from '../src/pages/BillingPage';
 import { DiscoverJobsPage } from '../src/pages/DiscoverJobsPage';
 import { ApplicationReviewModal } from '../src/components/ApplicationReviewModal';
+import { CareerTwinPanel } from '../src/components/CareerTwinPanel';
+import { ResumeStudioPanel } from '../src/components/ResumeStudioPanel';
 
 describe('Frontend Stores, Components & UI Screens', () => {
   beforeEach(() => {
@@ -138,5 +140,20 @@ describe('Frontend Stores, Components & UI Screens', () => {
     expect(html).toContain('Min CTC (Any)');
     expect(html).toContain('6+ LPA');
     expect(html).toContain('Verified ATS Only');
+  });
+
+  it('renders CareerTwinPanel and ResumeStudioPanel cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CareerTwinPanel />
+          <ResumeStudioPanel />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('AI Career Twin &amp; Fact Verification');
+    expect(html).toContain('Resume Studio — ATS Analysis, Tailoring &amp; Export');
+    expect(html).toContain('Run ATS &amp; Missing Skill Check');
   });
 });
