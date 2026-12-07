@@ -44,5 +44,7 @@ router.post('/career-twin/sync', asyncHandler(ProfileController.syncCareerTwin))
 router.post('/career-twin/memory', asyncHandler(ProfileController.updateCareerMemory));
 router.post('/facts', asyncHandler(ProfileController.addFact));
 router.patch('/facts/:factId', asyncHandler(ProfileController.verifyOrEditFact));
+router.get('/export', asyncHandler(ProfileController.exportAccountData));
+router.delete('/account', asyncHandler(ProfileController.deleteAccount));
 
 export default router;

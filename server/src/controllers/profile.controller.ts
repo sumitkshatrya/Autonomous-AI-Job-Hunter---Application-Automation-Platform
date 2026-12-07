@@ -1,12 +1,32 @@
 import { Response } from 'express';
 import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 import { AuthenticatedRequest } from '../middleware/auth';
 import {
+  AgentExecutionState,
+  Application,
+  ApprovedSnapshot,
+  AuditLog,
+  AutomationSettings,
+  CandidateFact,
   CandidateProfile,
+  CareerMemory,
+  CareerRoadmap,
   DocumentGenerationHistory,
+  EmailAccount,
+  FactVerification,
+  InterviewSession,
   Job,
+  JobSearchPreference,
+  Notification,
+  OutreachMessage,
+  RecruiterContact,
   Resume,
   ResumeVersion,
+  SkillGapReport,
+  Subscription,
+  User,
+  WhatsAppAccount,
 } from '../models';
 import { CareerTwinService } from '../services/CareerTwinService';
 import { ResumeIntelligenceService } from '../services/ResumeIntelligenceService';
@@ -521,5 +541,117 @@ export class ProfileController {
       .sort({ createdAt: -1 })
       .limit(50);
     res.json({ success: true, history });
+  }
+
+  /**
+   * GDPR / India DPDP compliance: full portable JSON data export for authenticated candidate.
+   */
+  public static async exportAccountData(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const uid = req.userId!;
+    const [
+      user,
+      profile,
+      memory,
+      facts,
+      resumes,
+      resumeVersions,
+      applications,
+      interviews,
+      skillReports,
+      roadmaps,
+    ] = await Promise.all([
+      User.findById(uid).select('-passwordHash').lean(),
+      CandidateProfile.findOne({ userId: uid }).lean(),
+      CareerMemory.findOne({ userId: uid }).lean(),
+      CandidateFact.find({ userId: uid }).lean(),
+      Resume.find({ userId: uid }).lean(),
+      ResumeVersion.find({ userId: uid }).lean(),
+      Application.find({ userId: uid }).lean(),
+      InterviewSession.find({ userId: uid }).lean(),
+      SkillGapReport.find({ userId: uid }).lean(),
+      CareerRoadmap.find({ userId: uid }).lean(),
+    ]);
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="autoapply-export-${uid}.json"`);
+    res.json({
+      exportedAt: new Date().toISOString(),
+      user,
+      profile,
+      careerMemory: memory,
+      candidateFacts: facts,
+      resumes,
+      resumeVersions,
+      applications,
+      interviewSessions: interviews,
+      skillGapReports: skillReports,
+      careerRoadmaps: roadmaps,
+    });
+  }
+
+  /**
+   * Irreversible self-service account deletion with explicit password verification.
+   */
+  public static async deleteAccount(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const { confirmPassword } = req.body || {};
+    if (!confirmPassword || typeof confirmPassword !== 'string') {
+      res.status(400).json({
+        success: false,
+        message: 'confirmPassword is required to verify irreversible account deletion.',
+      });
+      return;
+    }
+
+    const user = await User.findById(req.userId);
+    if (!user) {
+      res.status(404).json({ success: false, message: 'Account not found' });
+      return;
+    }
+
+    const passwordValid = await bcrypt.compare(confirmPassword, user.passwordHash);
+    if (!passwordValid) {
+      res.status(401).json({ success: false, message: 'Password verification failed' });
+      return;
+    }
+
+    const uid = req.userId!;
+    await Promise.all([
+      CandidateProfile.deleteMany({ userId: uid }),
+      CareerMemory.deleteMany({ userId: uid }),
+      CandidateFact.deleteMany({ userId: uid }),
+      FactVerification.deleteMany({ userId: uid }),
+      DocumentGenerationHistory.deleteMany({ userId: uid }),
+      AgentExecutionState.deleteMany({ userId: uid }),
+      InterviewSession.deleteMany({ userId: uid }),
+      SkillGapReport.deleteMany({ userId: uid }),
+      CareerRoadmap.deleteMany({ userId: uid }),
+      Resume.deleteMany({ userId: uid }),
+      ResumeVersion.deleteMany({ userId: uid }),
+      Application.deleteMany({ userId: uid }),
+      ApprovedSnapshot.deleteMany({ userId: uid }),
+      EmailAccount.deleteMany({ userId: uid }),
+      WhatsAppAccount.deleteMany({ userId: uid }),
+      JobSearchPreference.deleteMany({ userId: uid }),
+      Subscription.deleteMany({ userId: uid }),
+      AutomationSettings.deleteMany({ userId: uid }),
+      OutreachMessage.deleteMany({ userId: uid }),
+      RecruiterContact.deleteMany({ userId: uid }),
+      Notification.deleteMany({ userId: uid }),
+    ]);
+
+    await User.deleteOne({ _id: uid });
+    await AuditLog.create({
+      action: 'ACCOUNT_DELETED_BY_USER',
+      resourceType: 'User',
+      resourceId: uid,
+      status: 'success',
+      details: { compliance: 'GDPR_DPDP_SELF_ERASURE' },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      deleted: true,
+      message: 'Account and all associated personal data deleted permanently.',
+    });
   }
 }

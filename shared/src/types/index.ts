@@ -1,6 +1,6 @@
 export type UserRole = 'individual' | 'saas_customer' | 'admin' | 'organization_member';
 
-export type SubscriptionTier = 'starter' | 'pro' | 'enterprise' | 'custom';
+export type SubscriptionTier = 'free' | 'starter' | 'pro' | 'premium' | 'enterprise' | 'custom';
 
 export type WorkplaceType = 'remote' | 'hybrid' | 'onsite' | 'any';
 

@@ -8,6 +8,9 @@ export interface ISubscriptionDocument extends Document {
   status: 'active' | 'past_due' | 'canceled' | 'trialing';
   stripeCustomerId?: string;
   stripeSubscriptionId?: string;
+  razorpayCustomerId?: string;
+  razorpaySubscriptionId?: string;
+  razorpayOrderId?: string;
   currentPeriodStart: Date;
   currentPeriodEnd: Date;
   cancelAtPeriodEnd: boolean;
@@ -15,6 +18,7 @@ export interface ISubscriptionDocument extends Document {
     maxDailyApplications: number;
     maxDailyEmailOutreach: number;
     maxDailyWhatsApp: number;
+    aiCreditsPerDay: number;
     allowVectorSearch: boolean;
     allowAutonomousSubmission: boolean;
   };
@@ -28,8 +32,8 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
     tier: {
       type: String,
-      enum: ['starter', 'pro', 'enterprise', 'custom'],
-      default: 'starter',
+      enum: ['free', 'starter', 'pro', 'premium', 'enterprise', 'custom'],
+      default: 'free',
       required: true,
     },
     status: {
@@ -40,6 +44,9 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
     },
     stripeCustomerId: { type: String },
     stripeSubscriptionId: { type: String },
+    razorpayCustomerId: { type: String },
+    razorpaySubscriptionId: { type: String },
+    razorpayOrderId: { type: String },
     currentPeriodStart: { type: Date, default: Date.now },
     currentPeriodEnd: {
       type: Date,
@@ -47,9 +54,10 @@ const SubscriptionSchema = new Schema<ISubscriptionDocument>(
     },
     cancelAtPeriodEnd: { type: Boolean, default: false },
     limits: {
-      maxDailyApplications: { type: Number, default: 50 },
-      maxDailyEmailOutreach: { type: Number, default: 25 },
-      maxDailyWhatsApp: { type: Number, default: 10 },
+      maxDailyApplications: { type: Number, default: 5 },
+      maxDailyEmailOutreach: { type: Number, default: 5 },
+      maxDailyWhatsApp: { type: Number, default: 2 },
+      aiCreditsPerDay: { type: Number, default: 20 },
       allowVectorSearch: { type: Boolean, default: true },
       allowAutonomousSubmission: { type: Boolean, default: true },
     },

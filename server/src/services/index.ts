@@ -3,6 +3,7 @@ export * from './AgentOrchestratorService';
 export * from './ApplicationGenerationService';
 export * from './ApplicationSubmissionService';
 export * from './AutonomousHunterService';
+export * from './BillingService';
 export * from './CareerStudioService';
 export * from './CareerTwinService';
 export * from './EmailMonitoringService';
