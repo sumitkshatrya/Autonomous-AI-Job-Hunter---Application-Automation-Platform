@@ -6,8 +6,11 @@ import { Application } from '../models/Application';
 import { ApprovedSnapshot } from '../models/ApprovedSnapshot';
 import { Job } from '../models/Job';
 import { CandidateProfile } from '../models/CandidateProfile';
+import { CareerMemory } from '../models/CareerMemory';
+import { ResumeVersion } from '../models/ResumeVersion';
 import { ApplicationGenerationService } from '../services/ApplicationGenerationService';
 import { ApplicationSubmissionService } from '../services/ApplicationSubmissionService';
+import { hashString } from '../utils/crypto';
 import { logAuditEvent } from '../middleware/audit';
 import { APPLICATION_STATUSES, ApplicationStatus } from '@autoapply/shared';
 
@@ -352,5 +355,174 @@ export class ApplicationsController {
     await application.save();
 
     res.json({ success: true, message: 'Status updated', application });
+  }
+
+  public static async getHandoffQueue(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const queue = await Application.find({
+      userId: req.userId,
+      $or: [
+        { status: 'manual_handoff' },
+        { 'submissionResult.uncertainOutcome': true },
+      ],
+    })
+      .populate('jobId', 'title company location applicationUrl source isExpired')
+      .sort({ updatedAt: -1 })
+      .limit(50);
+
+    res.json({ success: true, count: queue.length, queue });
+  }
+
+  public static async checkEligibilityAndPreview(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
+    const application = await Application.findOne({ _id: req.params.id, userId: req.userId });
+    if (!application) {
+      res.status(404).json({ success: false, message: 'Application not found' });
+      return;
+    }
+
+    const [profile, job, snapshot] = await Promise.all([
+      CandidateProfile.findOne({ userId: req.userId }),
+      Job.findById(application.jobId),
+      ApprovedSnapshot.findOne({ applicationId: application._id, userId: req.userId }).sort({ createdAt: -1 }),
+    ]);
+
+    if (!profile || !job) {
+      res.status(404).json({ success: false, message: 'Candidate profile or job not found' });
+      return;
+    }
+
+    const eligibility = submissionService.validateEligibility(profile, job);
+    const availability = await submissionService.revalidateJobAvailability(job);
+    const domainRate = await submissionService.checkDomainRateLimit(
+      job.applicationUrl,
+      application._id.toString()
+    );
+
+    res.json({
+      success: true,
+      eligibility,
+      availability,
+      domainRate,
+      approvedSnapshotPresent: Boolean(snapshot?.consentGiven),
+      preview: {
+        coverLetter: application.coverLetter,
+        answers: application.answers,
+        tailoredResumeId: application.tailoredResumeId,
+        submissionMethod: application.submissionMethod,
+      },
+    });
+  }
+
+  public static async getExtensionAutofillProfile(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const [profile, memory, latestVersion] = await Promise.all([
+      CandidateProfile.findOne({ userId: req.userId }),
+      CareerMemory.findOne({ userId: req.userId }),
+      ResumeVersion.findOne({ userId: req.userId }).sort({ createdAt: -1 }),
+    ]);
+
+    if (!profile) {
+      res.status(404).json({ success: false, message: 'Candidate profile not found' });
+      return;
+    }
+
+    const nameParts = (profile.fullName || '').trim().split(/\s+/);
+    const firstName = nameParts[0] || '';
+    const lastName = nameParts.slice(1).join(' ') || '';
+
+    res.json({
+      success: true,
+      autofill: {
+        fullName: profile.fullName,
+        firstName,
+        lastName,
+        email: profile.email,
+        phone: profile.phone,
+        location: profile.currentLocation,
+        country: profile.country,
+        headline: profile.headline,
+        yearsOfExperience: profile.yearsOfExperience,
+        noticePeriodDays: memory?.noticePeriodDays ?? profile.preferences?.noticePeriodDays ?? 30,
+        workAuthorization: memory?.workAuthorization ?? profile.preferences?.workAuthorization ?? [],
+        skills: memory?.verifiedSkills?.length
+          ? memory.verifiedSkills
+          : (profile.skills || []).map((s) => s.name),
+        preferredResumeVersionId: latestVersion?._id,
+        defaultSummary: latestVersion?.tailoredSummary || profile.headline,
+      },
+    });
+  }
+
+  public static async syncExtensionSubmission(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const schema = z.object({
+      applicationId: z.string().optional(),
+      jobUrl: z.string().url(),
+      jobTitle: z.string().optional(),
+      company: z.string().optional(),
+      atsProvider: z.enum(['greenhouse', 'lever', 'other']),
+      confirmationId: z.string().min(1),
+      submittedByUser: z.literal(true),
+      notes: z.string().optional(),
+    });
+
+    const payload = schema.parse(req.body);
+    let application = null;
+
+    if (payload.applicationId && mongoose.Types.ObjectId.isValid(payload.applicationId)) {
+      application = await Application.findOne({ _id: payload.applicationId, userId: req.userId });
+    } else {
+      const matchingJob = await Job.findOne({ applicationUrl: payload.jobUrl });
+      if (matchingJob) {
+        application = await Application.findOne({ userId: req.userId, jobId: matchingJob._id });
+      }
+    }
+
+    const submittedAt = new Date();
+    const receiptHash = hashString(
+      `${req.userId}:${payload.jobUrl}:${payload.confirmationId}:${submittedAt.toISOString()}`
+    );
+
+    if (application) {
+      application.status = 'applied';
+      application.submissionResult = {
+        success: true,
+        confirmationId: payload.confirmationId,
+        submittedAt,
+        details: payload.notes || `Synced from Chrome Extension (${payload.atsProvider})`,
+        verified: true,
+        uncertainOutcome: false,
+        evidenceType: 'manual_receipt',
+        receiptHash,
+      };
+      application.timeline.push({
+        status: 'applied',
+        changedAt: submittedAt,
+        notes: `User-controlled Chrome Extension submission synced (${payload.atsProvider}, Ref: ${payload.confirmationId})`,
+      });
+      await application.save();
+    }
+
+    await logAuditEvent(
+      req,
+      'EXTENSION_SUBMISSION_SYNCED',
+      'Application',
+      application?._id?.toString(),
+      {
+        atsProvider: payload.atsProvider,
+        jobUrl: payload.jobUrl,
+        confirmationId: payload.confirmationId,
+        receiptHash,
+      }
+    );
+
+    res.json({
+      success: true,
+      synced: true,
+      receiptHash,
+      application,
+    });
   }
 }

@@ -1,0 +1,105 @@
+const DEFAULT_API_BASE = 'http://localhost:5000/api';
+
+async function getConfig() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(['apiBaseUrl', 'authToken'], (res) => {
+      resolve({
+        apiBaseUrl: (res.apiBaseUrl || DEFAULT_API_BASE).replace(/\/$/, ''),
+        authToken: res.authToken || '',
+      });
+    });
+  });
+}
+
+async function apiRequest(path, options = {}) {
+  const { apiBaseUrl, authToken } = await getConfig();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  const resp = await fetch(`${apiBaseUrl}${path}`, {
+    ...options,
+    headers,
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => resp.statusText);
+    throw new Error(`API ${resp.status}: ${errText}`);
+  }
+  return resp.json();
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || !message.type) return false;
+
+  if (message.type === 'AUTOAPPLY_LOGIN') {
+    (async () => {
+      try {
+        const apiBase = (message.apiBaseUrl || DEFAULT_API_BASE).replace(/\/$/, '');
+        const resp = await fetch(`${apiBase}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: message.email, password: message.password }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data?.token) {
+          throw new Error(data?.message || 'Authentication failed');
+        }
+        chrome.storage.local.set({ apiBaseUrl: apiBase, authToken: data.token, userEmail: message.email }, () => {
+          sendResponse({ ok: true, user: data.user });
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'AUTOAPPLY_LOGOUT') {
+    chrome.storage.local.remove(['authToken', 'userEmail'], () => {
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
+
+  if (message.type === 'AUTOAPPLY_FETCH_PROFILE') {
+    apiRequest('/applications/extension/autofill-profile')
+      .then((data) => sendResponse({ ok: true, autofill: data.autofill }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  if (message.type === 'AUTOAPPLY_FETCH_RESUME_PDF') {
+    (async () => {
+      try {
+        const { apiBaseUrl, authToken } = await getConfig();
+        if (!authToken) throw new Error('Not authenticated');
+        const resp = await fetch(
+          `${apiBaseUrl}/profile/resume-versions/${encodeURIComponent(message.versionId)}/export?format=pdf`,
+          { headers: { Authorization: `Bearer ${authToken}` } }
+        );
+        if (!resp.ok) throw new Error(`Resume PDF fetch failed (${resp.status})`);
+        const buf = await resp.arrayBuffer();
+        const bytes = Array.from(new Uint8Array(buf));
+        sendResponse({ ok: true, bytes, filename: `tailored-resume-${message.versionId}.pdf` });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'AUTOAPPLY_SYNC_SUBMISSION') {
+    apiRequest('/applications/extension/sync', {
+      method: 'POST',
+      body: JSON.stringify(message.payload),
+    })
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
+  }
+
+  return false;
+});
