@@ -29,3 +29,4 @@ export * from './CareerMemory';
 export * from './CandidateFact';
 export * from './FactVerification';
 export * from './DocumentGenerationHistory';
+export * from './AgentExecutionState';

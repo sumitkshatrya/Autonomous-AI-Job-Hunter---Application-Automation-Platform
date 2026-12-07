@@ -10,6 +10,7 @@ import whatsappRoutes from './whatsapp.routes';
 import analyticsRoutes from './analytics.routes';
 import settingsRoutes from './settings.routes';
 import adminRoutes from './admin.routes';
+import agentsRoutes from './agents.routes';
 
 const router = Router();
 
@@ -24,5 +25,6 @@ router.use('/whatsapp', whatsappRoutes);
 router.use('/analytics', analyticsRoutes);
 router.use('/settings', settingsRoutes);
 router.use('/admin', adminRoutes);
+router.use('/agents', agentsRoutes);
 
 export default router;
