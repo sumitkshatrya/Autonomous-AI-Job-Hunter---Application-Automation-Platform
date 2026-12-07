@@ -18,6 +18,8 @@ import { CareerTwinPanel } from '../src/components/CareerTwinPanel';
 import { ResumeStudioPanel } from '../src/components/ResumeStudioPanel';
 import { InterviewStudioPanel } from '../src/components/InterviewStudioPanel';
 import { CareerGrowthPage } from '../src/pages/CareerGrowthPage';
+import { AIAgentsPage } from '../src/pages/AIAgentsPage';
+import { Sidebar } from '../src/components/Sidebar';
 
 describe('Frontend Stores, Components & UI Screens', () => {
   beforeEach(() => {
@@ -77,6 +79,10 @@ describe('Frontend Stores, Components & UI Screens', () => {
       </MemoryRouter>
     );
     expect(landingHtml).toContain('AutoApply AI');
+    expect(landingHtml).toContain('Transparent India-First INR Pricing');
+    expect(landingHtml).toContain('End-to-End Architecture Walkthrough');
+    expect(landingHtml).toContain('Privacy, DPDP/GDPR Portability');
+    expect(landingHtml).toContain('Frequently Asked Questions');
 
     const loginHtml = renderToString(
       <MemoryRouter>
@@ -173,5 +179,21 @@ describe('Frontend Stores, Components & UI Screens', () => {
     expect(html).toContain('Start Mock Session');
     expect(html).toContain('Career Growth &amp; Skill Intelligence');
     expect(html).toContain('Analyze Skill Gaps &amp; Build Roadmap');
+  });
+
+  it('renders Phase 7 Sidebar Career OS navigation and AIAgentsPage cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <Sidebar isOpen />
+          <AIAgentsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('Career Twin');
+    expect(html).toContain('Career Growth');
+    expect(html).toContain('AI Career Agents');
+    expect(html).toContain('Autonomous AI Career Agents (11 Specialized Agents)');
   });
 });
