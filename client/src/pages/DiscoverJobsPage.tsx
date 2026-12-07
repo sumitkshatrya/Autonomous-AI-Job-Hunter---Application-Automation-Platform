@@ -11,6 +11,8 @@ import {
   Send,
   Eye,
   CheckCircle2,
+  ShieldCheck,
+  Bookmark,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { ApplicationReviewModal } from '../components/ApplicationReviewModal';
@@ -22,8 +24,15 @@ export const DiscoverJobsPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [workplaceType, setWorkplaceType] = useState('any');
+  const [employmentType, setEmploymentType] = useState('');
+  const [locationFilter, setLocationFilter] = useState('');
+  const [minLpa, setMinLpa] = useState('');
+  const [fresherOnly, setFresherOnly] = useState(false);
+  const [indiaFirst, setIndiaFirst] = useState(false);
+  const [employerVerifiedOnly, setEmployerVerifiedOnly] = useState(false);
   const [source, setSource] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [savingPref, setSavingPref] = useState(false);
   const [applyingJobId, setApplyingJobId] = useState<string | null>(null);
   const [reviewContext, setReviewContext] = useState<{ application: any; job: any } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -40,12 +49,29 @@ export const DiscoverJobsPage: React.FC = () => {
     isLoading,
     isFetching,
   } = useQuery({
-    queryKey: ['jobs', debouncedQuery, workplaceType, source],
+    queryKey: [
+      'jobs',
+      debouncedQuery,
+      workplaceType,
+      employmentType,
+      locationFilter,
+      minLpa,
+      fresherOnly,
+      indiaFirst,
+      employerVerifiedOnly,
+      source,
+    ],
     queryFn: async () => {
       const res = await api.get('/jobs', {
         params: {
           query: debouncedQuery || undefined,
           workplaceType: workplaceType !== 'any' ? workplaceType : undefined,
+          employmentType: employmentType || undefined,
+          location: locationFilter.trim() || undefined,
+          minLpa: minLpa ? Number(minLpa) : undefined,
+          fresherOnly: fresherOnly || undefined,
+          indiaFirst: indiaFirst || undefined,
+          employerVerifiedOnly: employerVerifiedOnly || undefined,
           source: source || undefined,
           limit: 60,
         },
@@ -100,14 +126,52 @@ export const DiscoverJobsPage: React.FC = () => {
     }
   };
 
+  const handleSavePreference = async () => {
+    setSavingPref(true);
+    setNotice(null);
+    try {
+      await api.post('/jobs/preferences', {
+        name: 'India-First Search',
+        titles: debouncedQuery ? [debouncedQuery] : ['Software Engineer'],
+        locations: locationFilter.trim() ? [locationFilter.trim()] : ['India', 'Remote'],
+        workplaceTypes: workplaceType !== 'any' ? [workplaceType] : ['remote', 'hybrid'],
+        employmentTypes: employmentType ? [employmentType] : ['full_time', 'internship'],
+        fresherFriendly: fresherOnly,
+        minLpa: minLpa ? Number(minLpa) : undefined,
+        indiaFirst,
+        isDefault: true,
+      });
+      setNotice('Saved India-first job search preferences.');
+    } catch (err: any) {
+      setNotice(err.response?.data?.message || 'Could not save search preference');
+    } finally {
+      setSavingPref(false);
+    }
+  };
+
   const formatSalary = (job: any) => {
+    if (job.salaryLpaMin || job.salaryLpaMax) {
+      const minLpaVal = job.salaryLpaMin ?? job.salaryLpaMax;
+      const maxLpaVal = job.salaryLpaMax ?? job.salaryLpaMin;
+      const lpaLabel =
+        minLpaVal === maxLpaVal
+          ? `INR ${minLpaVal} LPA`
+          : `INR ${minLpaVal}-${maxLpaVal} LPA`;
+      if (job.salaryCurrency && job.salaryCurrency !== 'INR' && job.salaryMin) {
+        const minK = Math.round(job.salaryMin / 1000);
+        const maxK = job.salaryMax ? Math.round(job.salaryMax / 1000) : null;
+        const orig = maxK ? `${job.salaryCurrency} ${minK}k-${maxK}k` : `${job.salaryCurrency} ${minK}k`;
+        return `${orig} (~${lpaLabel})`;
+      }
+      return lpaLabel;
+    }
     if (!job.salaryMin) return null;
     const isINR = job.salaryCurrency === 'INR';
     if (isINR) {
       if (job.salaryMin >= 100000) {
-        const minLPA = (job.salaryMin / 100000).toFixed(0);
-        const maxLPA = job.salaryMax ? (job.salaryMax / 100000).toFixed(0) : null;
-        return maxLPA ? `INR ${minLPA}-${maxLPA} LPA` : `INR ${minLPA} LPA`;
+        const minL = (job.salaryMin / 100000).toFixed(1);
+        const maxL = job.salaryMax ? (job.salaryMax / 100000).toFixed(1) : null;
+        return maxL ? `INR ${minL}-${maxL} LPA` : `INR ${minL} LPA`;
       }
       return `INR ${job.salaryMin.toLocaleString('en-IN')}`;
     }
@@ -190,36 +254,120 @@ export const DiscoverJobsPage: React.FC = () => {
       {/* Filter Bar */}
       <form
         onSubmit={handleSearchSubmit}
-        className="grid grid-cols-1 sm:grid-cols-4 gap-3 surface-panel bg-[#0f131d] p-4 rounded-2xl border border-slate-800/80"
+        className="space-y-3 surface-panel bg-[#0f131d] p-4 rounded-2xl border border-slate-800/80"
       >
-        <div className="sm:col-span-2 relative">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="lg:col-span-2 relative">
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-500" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search title, skills (MERN, React, Node), or company..."
+              className="w-full h-9 pl-9 pr-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
           <input
             type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search role, skills, or company..."
-            className="w-full h-9 pl-9 pr-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value)}
+            placeholder="Location (e.g. Bengaluru, India)"
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
           />
+
+          <select
+            value={workplaceType}
+            onChange={(e) => setWorkplaceType(e.target.value)}
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
+          >
+            <option value="any">Any Work Mode</option>
+            <option value="remote">Remote</option>
+            <option value="hybrid">Hybrid</option>
+            <option value="onsite">On-Site</option>
+          </select>
+
+          <select
+            value={employmentType}
+            onChange={(e) => setEmploymentType(e.target.value)}
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
+          >
+            <option value="">All Job Types</option>
+            <option value="full_time">Full-Time</option>
+            <option value="internship">Internship</option>
+            <option value="contract">Contract</option>
+          </select>
+
+          <select
+            value={minLpa}
+            onChange={(e) => setMinLpa(e.target.value)}
+            className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
+          >
+            <option value="">Min CTC (Any)</option>
+            <option value="3">3+ LPA</option>
+            <option value="6">6+ LPA</option>
+            <option value="10">10+ LPA</option>
+            <option value="15">15+ LPA</option>
+            <option value="25">25+ LPA</option>
+          </select>
         </div>
 
-        <select
-          value={workplaceType}
-          onChange={(e) => setWorkplaceType(e.target.value)}
-          className="h-9 px-3 surface-subpanel bg-slate-950 border border-slate-800 rounded-lg text-xs text-adaptive text-slate-200 focus:outline-none focus:border-blue-500"
-        >
-          <option value="any">Any Work Mode</option>
-          <option value="remote">Remote</option>
-          <option value="hybrid">Hybrid</option>
-          <option value="onsite">On-Site</option>
-        </select>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setIndiaFirst((p) => !p)}
+              className={`px-3 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                indiaFirst
+                  ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
+                  : 'border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              India &amp; Remote
+            </button>
+            <button
+              type="button"
+              onClick={() => setFresherOnly((p) => !p)}
+              className={`px-3 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                fresherOnly
+                  ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                  : 'border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              Fresher &amp; 0-1 YOE
+            </button>
+            <button
+              type="button"
+              onClick={() => setEmployerVerifiedOnly((p) => !p)}
+              className={`px-3 py-1 rounded-lg border text-[11px] font-medium transition-colors inline-flex items-center gap-1 ${
+                employerVerifiedOnly
+                  ? 'bg-indigo-600/20 border-indigo-500/40 text-indigo-300'
+                  : 'border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" />
+              <span>Verified ATS Only</span>
+            </button>
+          </div>
 
-        <button
-          type="submit"
-          className="h-9 rounded-lg border border-slate-700 hover:bg-slate-800/60 text-xs font-semibold text-adaptive text-white transition-colors"
-        >
-          Filter Listings
-        </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSavePreference}
+              disabled={savingPref}
+              className="h-8 px-3 rounded-lg border border-slate-700 hover:bg-slate-800/60 text-[11px] font-medium text-slate-300 inline-flex items-center gap-1"
+            >
+              <Bookmark className="w-3 h-3" />
+              <span>{savingPref ? 'Saving...' : 'Save Preference'}</span>
+            </button>
+            <button
+              type="submit"
+              className="h-8 px-4 rounded-lg border border-slate-700 hover:bg-slate-800/60 text-xs font-semibold text-adaptive text-white transition-colors"
+            >
+              Filter Listings
+            </button>
+          </div>
+        </div>
       </form>
 
       {/* Jobs Grid */}
@@ -261,9 +409,25 @@ export const DiscoverJobsPage: React.FC = () => {
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                      {job.source}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                        {job.source}
+                      </span>
+                      {job.employerVerified && (
+                        <span
+                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 inline-flex items-center gap-0.5"
+                          title="Verified Official Employer ATS"
+                        >
+                          <ShieldCheck className="w-2.5 h-2.5" />
+                          Verified
+                        </span>
+                      )}
+                      {job.isFresherFriendly && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                          Fresher
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[10px] text-emerald-400 inline-flex items-center gap-1 font-mono">
                       <CheckCircle2 className="w-3 h-3" />
                       {job.listingStatus || 'active'}

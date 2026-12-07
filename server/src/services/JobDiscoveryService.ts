@@ -1,6 +1,10 @@
 import axios from 'axios';
+import mongoose from 'mongoose';
 import { Job, IJobDocument } from '../models/Job';
 import { ConnectorConfiguration } from '../models/ConnectorConfiguration';
+import { JobSourceHealth } from '../models/JobSourceHealth';
+import { Company } from '../models/Company';
+import { JobVerification } from '../models/JobVerification';
 import { hashString } from '../utils/crypto';
 import { logger } from '../utils/logger';
 import {
@@ -137,13 +141,19 @@ export class JobDiscoveryService {
     const activeRunners = sourceRunners.filter((r) => !allowedSet || allowedSet.has(r.source));
 
     const runnerResults = await Promise.allSettled(
-      activeRunners.map(async (runner) => ({
-        source: runner.source,
-        jobs: await runner.fn(),
-      }))
+      activeRunners.map(async (runner) => {
+        const started = Date.now();
+        const jobs = await runner.fn();
+        return {
+          source: runner.source,
+          jobs,
+          latencyMs: Date.now() - started,
+        };
+      })
     );
 
     const fetchedBatches: RawJobPayload[] = [];
+    const latencyBySource: Record<string, number[]> = {};
     for (let i = 0; i < runnerResults.length; i++) {
       const runner = activeRunners[i];
       if (!sourceBreakdown[runner.source]) {
@@ -156,6 +166,8 @@ export class JobDiscoveryService {
         totalDiscovered += jobs.length;
         sourceBreakdown[runner.source].discovered += jobs.length;
         fetchedBatches.push(...jobs);
+        latencyBySource[runner.source] = latencyBySource[runner.source] || [];
+        latencyBySource[runner.source].push(settled.value.latencyMs);
       } else {
         const errMsg = settled.reason?.message || String(settled.reason);
         logger.error(`Error in live discovery source ${runner.source}: ${errMsg}`);
@@ -183,6 +195,45 @@ export class JobDiscoveryService {
             },
             $inc: { jobsFetchedTotal: addedForSource },
           }
+        );
+
+        const latencies = latencyBySource[src] || [];
+        const avgRunLatency =
+          latencies.length > 0
+            ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+            : 0;
+        const prevHealth = await JobSourceHealth.findOne({ source: src }).lean().catch(() => null);
+        const totalChecks = (prevHealth?.totalChecks || 0) + 1;
+        const isSuccess = syncStatus === 'success';
+        const successfulChecks = (prevHealth?.successfulChecks || 0) + (isSuccess ? 1 : 0);
+        const consecutiveFailures = isSuccess ? 0 : (prevHealth?.consecutiveFailures || 0) + 1;
+        const uptimePercent = Math.round((successfulChecks / totalChecks) * 1000) / 10;
+        const healthStatus =
+          isSuccess
+            ? 'healthy'
+            : consecutiveFailures >= 3
+            ? 'down'
+            : 'degraded';
+
+        await JobSourceHealth.findOneAndUpdate(
+          { source: src },
+          {
+            $set: {
+              status: healthStatus,
+              consecutiveFailures,
+              lastLatencyMs: avgRunLatency,
+              avgLatencyMs: prevHealth?.avgLatencyMs
+                ? Math.round((prevHealth.avgLatencyMs + avgRunLatency) / 2)
+                : avgRunLatency,
+              ...(isSuccess ? { lastSuccessAt: new Date(), lastError: undefined } : { lastFailureAt: new Date(), lastError: stats.errorMessage || 'No jobs returned' }),
+              lastDiscoveredCount: stats.discovered,
+              lastInsertedCount: addedForSource,
+              totalChecks,
+              successfulChecks,
+              uptimePercent,
+            },
+          },
+          { upsert: true }
         );
       })
     );
@@ -1294,6 +1345,17 @@ export class JobDiscoveryService {
     }
     await job.save();
 
+    if (mongoose.connection.readyState === 1 && job._id) {
+      await JobVerification.create({
+        jobId: job._id,
+        checkedAt: now,
+        httpStatus,
+        isActive,
+        verificationMethod: 'http_get',
+        reason,
+      }).catch(() => {});
+    }
+
     return { isActive, httpStatus, reason };
   }
 
@@ -1366,6 +1428,22 @@ export class JobDiscoveryService {
       const contactEmail = payload.contactEmail || this.extractEmail(payload.description);
       const experienceRequirement =
         payload.experienceRequirement || this.extractExperienceRequirement(payload.description);
+      const normalizedCountry = this.normalizeCountry(payload.location, payload.country, payload.description);
+      const compensation = this.normalizeCompensation(
+        payload.salaryMin,
+        payload.salaryMax,
+        payload.salaryCurrency,
+        `${payload.title} ${payload.description}`
+      );
+      const expMeta = this.extractExperienceMetadata(
+        payload.title,
+        payload.description,
+        payload.experienceLevel,
+        payload.employmentType
+      );
+      const employerVerified = ['greenhouse', 'lever', 'ashby', 'workable', 'licensed_api'].includes(
+        payload.source
+      );
       const applicationMethod: SubmissionMethod | 'external_redirect' =
         payload.applicationMethod ||
         (payload.source === 'greenhouse'
@@ -1399,6 +1477,15 @@ export class JobDiscoveryService {
                 lastVerifiedAt: now,
                 listingStatus: 'active',
                 isExpired: false,
+                country: normalizedCountry,
+                isFresherFriendly: expMeta.isFresherFriendly,
+                employerVerified,
+                ...(compensation.salaryAnnualInrMin ? {
+                  salaryAnnualInrMin: compensation.salaryAnnualInrMin,
+                  salaryAnnualInrMax: compensation.salaryAnnualInrMax,
+                  salaryLpaMin: compensation.salaryLpaMin,
+                  salaryLpaMax: compensation.salaryLpaMax,
+                } : {}),
               },
             },
           },
@@ -1418,14 +1505,22 @@ export class JobDiscoveryService {
               title: payload.title,
               company: payload.company,
               location: payload.location,
-              country: payload.country,
+              country: normalizedCountry,
               workplaceType: payload.workplaceType,
               employmentType: payload.employmentType,
               experienceLevel: payload.experienceLevel,
               experienceRequirement,
-              salaryMin: payload.salaryMin,
-              salaryMax: payload.salaryMax,
-              salaryCurrency: payload.salaryMin || payload.salaryMax ? payload.salaryCurrency || 'USD' : undefined,
+              minExperienceYears: expMeta.minExperienceYears,
+              maxExperienceYears: expMeta.maxExperienceYears,
+              isFresherFriendly: expMeta.isFresherFriendly,
+              employerVerified,
+              salaryMin: compensation.salaryMin ?? payload.salaryMin,
+              salaryMax: compensation.salaryMax ?? payload.salaryMax,
+              salaryCurrency: compensation.salaryCurrency,
+              salaryAnnualInrMin: compensation.salaryAnnualInrMin,
+              salaryAnnualInrMax: compensation.salaryAnnualInrMax,
+              salaryLpaMin: compensation.salaryLpaMin,
+              salaryLpaMax: compensation.salaryLpaMax,
               description: payload.description,
               requirements: payload.requirements,
               skillsRequired: payload.skillsRequired,
@@ -1454,6 +1549,7 @@ export class JobDiscoveryService {
       await Job.bulkWrite(ops, { ordered: false }).catch((err: any) => {
         logger.debug(`Bulk job upsert partial notice: ${err.message}`);
       });
+      await this.syncCompanyDirectory(entries.map((e) => e.payload)).catch(() => {});
     }
 
     return { inserted, updated, insertedBySource };
@@ -1568,10 +1664,220 @@ export class JobDiscoveryService {
     return undefined;
   }
 
+  public normalizeCountry(location: string, fallbackCountry?: string, description = ''): string {
+    const loc = `${location || ''} ${description.slice(0, 300)}`.toLowerCase();
+    const indiaCities =
+      /\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|kochi|jaipur|indore|chandigarh|bhubaneswar)\b/i;
+    if (indiaCities.test(loc) || (fallbackCountry || '').toLowerCase() === 'india') {
+      return 'India';
+    }
+    return fallbackCountry || 'Worldwide';
+  }
+
+  /**
+   * Normalizes salary/CTC/LPA figures across INR (LPA/Lakhs/Annual/Monthly) and foreign currencies.
+   */
+  public normalizeCompensation(
+    salaryMin?: number,
+    salaryMax?: number,
+    currency?: string,
+    text = ''
+  ): {
+    salaryMin?: number;
+    salaryMax?: number;
+    salaryCurrency?: string;
+    salaryAnnualInrMin?: number;
+    salaryAnnualInrMax?: number;
+    salaryLpaMin?: number;
+    salaryLpaMax?: number;
+  } {
+    let min = salaryMin;
+    let max = salaryMax;
+    let cur = currency;
+
+    // Parse Indian LPA / INR patterns from description/title if structured salary is absent
+    if (!min && !max && text) {
+      const lpaRange = text.match(/(\d+(?:\.\d+)?)\s*[-–to]+\s*(\d+(?:\.\d+)?)\s*(?:lpa|lakhs?\s*(?:per\s*annum|p\.?a\.?)?)/i);
+      if (lpaRange) {
+        min = Math.round(parseFloat(lpaRange[1]) * 100000);
+        max = Math.round(parseFloat(lpaRange[2]) * 100000);
+        cur = 'INR';
+      } else {
+        const singleLpa = text.match(/(\d+(?:\.\d+)?)\s*(?:lpa)\b/i);
+        if (singleLpa) {
+          min = Math.round(parseFloat(singleLpa[1]) * 100000);
+          max = min;
+          cur = 'INR';
+        } else {
+          const inrMatch = text.match(/(?:₹|INR|Rs\.?)\s*(\d[\d,]{4,})\s*(?:[-–to]+\s*(?:₹|INR|Rs\.?)?\s*(\d[\d,]{4,}))?/i);
+          if (inrMatch) {
+            const v1 = parseInt(inrMatch[1].replace(/,/g, ''), 10);
+            const v2 = inrMatch[2] ? parseInt(inrMatch[2].replace(/,/g, ''), 10) : v1;
+            const isMonthly = /per\s*month|\/\s*month|p\.?m\.?/i.test(text);
+            min = isMonthly && v1 < 500000 ? v1 * 12 : v1;
+            max = isMonthly && v2 < 500000 ? v2 * 12 : v2;
+            cur = 'INR';
+          }
+        }
+      }
+    }
+
+    if (!min && !max) return {};
+
+    const resolvedMin = min ?? max!;
+    const resolvedMax = max ?? min!;
+    const resolvedCurrency = (cur || 'USD').toUpperCase();
+
+    const fxToInr: Record<string, number> = {
+      INR: 1,
+      USD: 84,
+      EUR: 91,
+      GBP: 106,
+      CAD: 61,
+      AUD: 55,
+      SGD: 63,
+    };
+    const rate = fxToInr[resolvedCurrency] || 84;
+    const salaryAnnualInrMin = Math.round(resolvedMin * rate);
+    const salaryAnnualInrMax = Math.round(resolvedMax * rate);
+
+    return {
+      salaryMin: resolvedMin,
+      salaryMax: resolvedMax,
+      salaryCurrency: resolvedCurrency,
+      salaryAnnualInrMin,
+      salaryAnnualInrMax,
+      salaryLpaMin: Math.round((salaryAnnualInrMin / 100000) * 10) / 10,
+      salaryLpaMax: Math.round((salaryAnnualInrMax / 100000) * 10) / 10,
+    };
+  }
+
+  public extractExperienceMetadata(
+    title: string,
+    description: string,
+    level: ExperienceLevel,
+    employmentType: EmploymentType
+  ): { minExperienceYears: number; maxExperienceYears: number; isFresherFriendly: boolean } {
+    const combined = `${title} ${description}`;
+    const rangeMatch = combined.match(/(\d+)\s*[-–to]+\s*(\d+)\s*\+?\s*years?/i);
+    const singleMatch = combined.match(/(\d+)\+?\s*years?\s*(?:of\s+)?experience/i);
+
+    let minY = 0;
+    let maxY = 3;
+    if (rangeMatch) {
+      minY = parseInt(rangeMatch[1], 10);
+      maxY = parseInt(rangeMatch[2], 10);
+    } else if (singleMatch) {
+      minY = parseInt(singleMatch[1], 10);
+      maxY = minY + 2;
+    } else if (level === 'fresher' || level === 'internship' || employmentType === 'internship') {
+      minY = 0;
+      maxY = 1;
+    } else if (level === 'junior') {
+      minY = 0;
+      maxY = 2;
+    } else if (level === 'mid') {
+      minY = 2;
+      maxY = 4;
+    } else if (level === 'senior') {
+      minY = 5;
+      maxY = 8;
+    } else if (level === 'lead' || level === 'executive') {
+      minY = 8;
+      maxY = 15;
+    }
+
+    const fresherCue = /\b(fresher|fresh\s*graduate|new\s*grad|entry\s*level|0\s*[-–to]+\s*[12]\s*years?|intern(?:ship)?|trainee|graduate\s*engineer)\b/i.test(
+      combined
+    );
+    const isFresherFriendly =
+      minY <= 1 || level === 'fresher' || level === 'internship' || employmentType === 'internship' || fresherCue;
+
+    return {
+      minExperienceYears: minY,
+      maxExperienceYears: Math.max(minY, maxY),
+      isFresherFriendly,
+    };
+  }
+
+  private async syncCompanyDirectory(payloads: RawJobPayload[]): Promise<void> {
+    if (mongoose.connection.readyState !== 1 || payloads.length === 0) return;
+
+    const bySlug = new Map<string, {
+      name: string;
+      slug: string;
+      atsProvider: 'greenhouse' | 'lever' | 'ashby' | 'workable' | 'custom' | 'none';
+      atsBoardSlug?: string;
+      indiaLocations: Set<string>;
+      isIndiaHiring: boolean;
+      verified: boolean;
+      website?: string;
+      count: number;
+    }>();
+
+    for (const p of payloads) {
+      if (!p.company) continue;
+      const slug = p.company.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      if (!slug) continue;
+      const atsProvider =
+        p.source === 'greenhouse' || p.source === 'lever' || p.source === 'ashby' || p.source === 'workable'
+          ? p.source
+          : p.source === 'career_page'
+          ? 'custom'
+          : 'none';
+      const entry = bySlug.get(slug) || {
+        name: p.company,
+        slug,
+        atsProvider,
+        atsBoardSlug: p.rawData?.boardToken || p.rawData?.companySlug,
+        indiaLocations: new Set<string>(),
+        isIndiaHiring: false,
+        verified: atsProvider !== 'none' && atsProvider !== 'custom',
+        website: p.companyWebsite,
+        count: 0,
+      };
+      entry.count += 1;
+      const normCountry = this.normalizeCountry(p.location, p.country, p.description);
+      if (normCountry === 'India') {
+        entry.isIndiaHiring = true;
+        if (p.location) entry.indiaLocations.add(p.location);
+      }
+      bySlug.set(slug, entry);
+    }
+
+    const ops = Array.from(bySlug.values()).map((c) => ({
+      updateOne: {
+        filter: { slug: c.slug },
+        update: {
+          $set: {
+            name: c.name,
+            atsProvider: c.atsProvider,
+            ...(c.atsBoardSlug ? { atsBoardSlug: c.atsBoardSlug } : {}),
+            ...(c.website ? { website: c.website } : {}),
+            isIndiaHiring: c.isIndiaHiring,
+            verificationStatus: (c.verified ? 'verified' : 'unverified') as 'verified' | 'unverified',
+            verificationMethod: c.verified ? ('ats_official' as const) : undefined,
+            lastCheckedAt: new Date(),
+            activeJobCount: c.count,
+          },
+          ...(c.indiaLocations.size > 0
+            ? { $addToSet: { indiaLocations: { $each: Array.from(c.indiaLocations) } } }
+            : {}),
+        },
+        upsert: true,
+      },
+    }));
+
+    if (ops.length > 0) {
+      await Company.bulkWrite(ops, { ordered: false }).catch(() => {});
+    }
+  }
+
   private determineExperienceLevel(title: string): ExperienceLevel {
     const t = title.toLowerCase();
     if (t.includes('intern')) return 'internship';
-    if (t.includes('fresher') || t.includes('entry') || t.includes('junior') || t.includes('associate')) return 'junior';
+    if (t.includes('fresher') || t.includes('new grad') || t.includes('graduate') || t.includes('trainee')) return 'fresher';
+    if (t.includes('entry') || t.includes('junior') || t.includes('jr.') || t.includes('associate')) return 'junior';
     if (t.includes('senior') || t.includes('sr.') || t.includes('principal')) return 'senior';
     if (t.includes('lead') || t.includes('staff')) return 'lead';
     if (t.includes('director') || t.includes('head') || t.includes('vp')) return 'executive';

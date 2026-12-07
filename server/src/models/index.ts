@@ -21,3 +21,7 @@ export * from './AutomationSettings';
 export * from './ConnectorConfiguration';
 export * from './BackgroundTask';
 export * from './SchedulerState';
+export * from './JobSourceHealth';
+export * from './Company';
+export * from './JobVerification';
+export * from './JobSearchPreference';

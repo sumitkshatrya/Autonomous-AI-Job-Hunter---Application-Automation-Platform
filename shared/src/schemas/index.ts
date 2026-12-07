@@ -136,10 +136,46 @@ export const AutomationSettingsSchema = z.object({
 
 export const JobQuerySchema = z.object({
   query: z.string().optional(),
+  skills: z.string().optional(),
   country: z.string().optional(),
   location: z.string().optional(),
   workplaceType: z.enum(['remote', 'hybrid', 'onsite', 'any']).optional(),
+  employmentType: z.enum(['full_time', 'contract', 'part_time', 'internship']).optional(),
+  experienceLevel: z.enum(['fresher', 'internship', 'junior', 'mid', 'senior', 'lead', 'executive']).optional(),
+  fresherOnly: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => v === true || v === 'true' || v === '1'),
+  maxExperienceYears: z.coerce.number().min(0).max(50).optional(),
+  minSalaryInr: z.coerce.number().min(0).optional(),
+  minLpa: z.coerce.number().min(0).optional(),
+  indiaFirst: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => v === true || v === 'true' || v === '1'),
+  employerVerifiedOnly: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => v === true || v === 'true' || v === '1'),
   source: z.string().optional(),
   page: z.coerce.number().min(1).default(1),
   limit: z.coerce.number().min(1).max(100).default(20),
+});
+
+export const JobSearchPreferenceSchema = z.object({
+  name: z.string().min(1).max(100).default('India-First Search'),
+  titles: z.array(z.string()).default([]),
+  skills: z.array(z.string()).default([]),
+  locations: z.array(z.string()).default([]),
+  workplaceTypes: z.array(z.enum(['remote', 'hybrid', 'onsite', 'any'])).default(['remote', 'hybrid']),
+  employmentTypes: z.array(z.enum(['full_time', 'contract', 'part_time', 'internship'])).default(['full_time', 'internship']),
+  experienceLevels: z.array(z.enum(['fresher', 'internship', 'junior', 'mid', 'senior', 'lead', 'executive'])).default(['fresher', 'internship', 'junior']),
+  fresherFriendly: z.boolean().default(false),
+  minExperienceYears: z.number().min(0).max(50).default(0),
+  maxExperienceYears: z.number().min(0).max(50).default(3),
+  minAnnualInr: z.number().min(0).optional(),
+  minLpa: z.number().min(0).optional(),
+  maxLpa: z.number().min(0).optional(),
+  indiaFirst: z.boolean().default(true),
+  isDefault: z.boolean().default(true),
 });

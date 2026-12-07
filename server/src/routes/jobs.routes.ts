@@ -11,9 +11,14 @@ router.post('/autopilot/trigger', authenticateJwt, enforceTenantIsolation, async
 router.post('/autopilot/toggle', authenticateJwt, enforceTenantIsolation, asyncHandler(JobsController.toggleAutopilot));
 router.post('/autopilot/stop-all', authenticateJwt, enforceTenantIsolation, asyncHandler(JobsController.stopAllTasks));
 
+router.get('/sources/health', authenticateJwt, asyncHandler(JobsController.getSourceHealth));
+router.get('/companies', authenticateJwt, asyncHandler(JobsController.listCompanies));
+router.get('/preferences', authenticateJwt, enforceTenantIsolation, asyncHandler(JobsController.getSearchPreferences));
+router.post('/preferences', authenticateJwt, enforceTenantIsolation, asyncHandler(JobsController.saveSearchPreference));
+
 router.get('/', authenticateJwt, asyncHandler(JobsController.listJobs));
-router.get('/:id', authenticateJwt, asyncHandler(JobsController.getJobById));
 router.post('/discover', authenticateJwt, asyncHandler(JobsController.triggerDiscovery));
+router.get('/:id', authenticateJwt, asyncHandler(JobsController.getJobById));
 router.post('/:id/verify', authenticateJwt, asyncHandler(JobsController.verifyJob));
 
 export default router;

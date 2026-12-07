@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { Briefcase } from 'lucide-react';
 import { useThemeStore } from '../src/store/useThemeStore';
@@ -11,6 +12,7 @@ import { LandingPage } from '../src/pages/LandingPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { RegisterPage } from '../src/pages/RegisterPage';
 import { BillingPage } from '../src/pages/BillingPage';
+import { DiscoverJobsPage } from '../src/pages/DiscoverJobsPage';
 import { ApplicationReviewModal } from '../src/components/ApplicationReviewModal';
 
 describe('Frontend Stores, Components & UI Screens', () => {
@@ -120,5 +122,21 @@ describe('Frontend Stores, Components & UI Screens', () => {
     expect(modalHtml).toContain('Are you authorized?');
     expect(modalHtml).toContain('Approve &amp; Submit');
     expect(modalHtml).toContain('disabled=""');
+  });
+
+  it('renders DiscoverJobsPage with India-first filters (India & Remote, Fresher & 0-1 YOE, Min CTC LPA)', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <DiscoverJobsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('India &amp; Remote');
+    expect(html).toContain('Fresher &amp; 0-1 YOE');
+    expect(html).toContain('Min CTC (Any)');
+    expect(html).toContain('6+ LPA');
+    expect(html).toContain('Verified ATS Only');
   });
 });

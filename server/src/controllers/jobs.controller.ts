@@ -5,10 +5,13 @@ import { AutomationSettings } from '../models/AutomationSettings';
 import { CandidateProfile } from '../models/CandidateProfile';
 import { BackgroundTask } from '../models/BackgroundTask';
 import { Application } from '../models/Application';
+import { JobSourceHealth } from '../models/JobSourceHealth';
+import { Company } from '../models/Company';
+import { JobSearchPreference } from '../models/JobSearchPreference';
 import { JobDiscoveryService } from '../services/JobDiscoveryService';
 import { AutonomousHunterService } from '../services/AutonomousHunterService';
 import { QueueService } from '../services/QueueService';
-import { JobQuerySchema, QUEUE_NAMES } from '@autoapply/shared';
+import { JobQuerySchema, JobSearchPreferenceSchema, QUEUE_NAMES } from '@autoapply/shared';
 import { AuthenticatedRequest } from '../middleware/auth';
 
 const discoveryService = new JobDiscoveryService();
@@ -20,32 +23,112 @@ export class JobsController {
     const query = JobQuerySchema.parse(req.query);
 
     const filter: Record<string, any> = { isExpired: false };
+    const andClauses: any[] = [];
 
     if (query.query) {
-      filter.$or = [
-        { title: { $regex: query.query, $options: 'i' } },
-        { company: { $regex: query.query, $options: 'i' } },
-        { skillsRequired: { $regex: query.query, $options: 'i' } },
-      ];
+      const escaped = query.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      andClauses.push({
+        $or: [
+          { title: { $regex: escaped, $options: 'i' } },
+          { company: { $regex: escaped, $options: 'i' } },
+          { skillsRequired: { $regex: escaped, $options: 'i' } },
+        ],
+      });
+    }
+
+    if (query.skills) {
+      const skillTokens = query.skills
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (skillTokens.length > 0) {
+        andClauses.push({
+          $or: skillTokens.map((sk) => {
+            const esc = sk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return { skillsRequired: { $regex: esc, $options: 'i' } };
+          }),
+        });
+      }
     }
 
     if (query.country) {
-      filter.country = { $regex: query.country, $options: 'i' };
+      filter.country = { $regex: query.country.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    }
+
+    if (query.location) {
+      const locEsc = query.location.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      andClauses.push({
+        $or: [
+          { location: { $regex: locEsc, $options: 'i' } },
+          { country: { $regex: locEsc, $options: 'i' } },
+        ],
+      });
     }
 
     if (query.workplaceType && query.workplaceType !== 'any') {
       filter.workplaceType = query.workplaceType;
     }
 
+    if (query.employmentType) {
+      filter.employmentType = query.employmentType;
+    }
+
+    if (query.experienceLevel) {
+      filter.experienceLevel = query.experienceLevel;
+    }
+
+    if (query.fresherOnly) {
+      andClauses.push({
+        $or: [
+          { isFresherFriendly: true },
+          { experienceLevel: { $in: ['fresher', 'internship', 'junior'] } },
+          { minExperienceYears: { $lte: 1 } },
+        ],
+      });
+    }
+
+    if (query.maxExperienceYears !== undefined) {
+      andClauses.push({
+        $or: [
+          { minExperienceYears: { $lte: query.maxExperienceYears } },
+          { minExperienceYears: { $exists: false } },
+        ],
+      });
+    }
+
+    const minInr =
+      query.minSalaryInr ?? (query.minLpa !== undefined ? Math.round(query.minLpa * 100000) : undefined);
+    if (minInr !== undefined && minInr > 0) {
+      filter.salaryAnnualInrMax = { $gte: minInr };
+    }
+
+    if (query.indiaFirst) {
+      andClauses.push({
+        $or: [
+          { country: 'India' },
+          { workplaceType: 'remote', country: 'Worldwide' },
+          { location: { $regex: 'india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurgaon|chennai|remote', $options: 'i' } },
+        ],
+      });
+    }
+
+    if (query.employerVerifiedOnly) {
+      filter.employerVerified = true;
+    }
+
     if (query.source) {
       filter.source = query.source;
+    }
+
+    if (andClauses.length > 0) {
+      filter.$and = andClauses;
     }
 
     const [total, jobs] = await Promise.all([
       Job.countDocuments(filter),
       Job.find(filter)
         .select('-rawData -description -requirements -benefits -embedding')
-        .sort({ discoveredAt: -1 })
+        .sort({ employerVerified: -1, discoveredAt: -1 })
         .skip((query.page - 1) * query.limit)
         .limit(query.limit)
         .lean(),
@@ -61,6 +144,46 @@ export class JobsController {
         totalPages: Math.ceil(total / query.limit),
       },
     });
+  }
+
+  public static async getSourceHealth(_req: AuthenticatedRequest, res: Response): Promise<void> {
+    const health = await JobSourceHealth.find().sort({ source: 1 }).lean();
+    res.json({ success: true, sources: health });
+  }
+
+  public static async listCompanies(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const indiaOnly = req.query.indiaOnly === 'true';
+    const filter: Record<string, any> = {};
+    if (indiaOnly) filter.isIndiaHiring = true;
+    const companies = await Company.find(filter)
+      .sort({ verificationStatus: 1, activeJobCount: -1 })
+      .limit(100)
+      .lean();
+    res.json({ success: true, companies });
+  }
+
+  public static async getSearchPreferences(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const preferences = await JobSearchPreference.find({ userId: req.userId })
+      .sort({ isDefault: -1, updatedAt: -1 })
+      .lean();
+    res.json({ success: true, preferences });
+  }
+
+  public static async saveSearchPreference(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const validated = JobSearchPreferenceSchema.parse(req.body);
+    if (validated.isDefault) {
+      await JobSearchPreference.updateMany({ userId: req.userId }, { $set: { isDefault: false } });
+    }
+    const preference = await JobSearchPreference.findOneAndUpdate(
+      { userId: req.userId, name: validated.name },
+      {
+        userId: req.userId,
+        organizationId: req.organizationId,
+        ...validated,
+      },
+      { upsert: true, new: true }
+    );
+    res.json({ success: true, preference });
   }
 
   public static async getJobById(req: Request, res: Response): Promise<void> {

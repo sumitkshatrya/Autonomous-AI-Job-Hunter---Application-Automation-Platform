@@ -51,7 +51,14 @@ export class JobMatchingService {
     const threshold = settings?.autoApplyThreshold || DEFAULT_MATCH_THRESHOLD;
 
     // 1. Mandatory Eligibility Check (Domain, Seniority, Workplace, Location, Employment Type, Salary)
-    const { isEligible, eligibilityReason, rejectionReasons } = this.checkEligibility(profile, job);
+    const {
+      isEligible,
+      eligibilityReason,
+      rejectionReasons,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
+    } = this.checkEligibility(profile, job, settings);
 
     // 2. Comprehensive Skills & Project Tech Match (35%)
     const profileSkillNames = (profile.skills || []).map((s) => s.name).filter(Boolean);
@@ -203,6 +210,18 @@ export class JobMatchingService {
     if ((profile.education || []).length > 0) {
       reasonsForMatching.push(`Verified education credentials (${profile.education[0].degree}) on file.`);
     }
+    if (employmentTypeCompatible) {
+      reasonsForMatching.push(`Employment type (${job.employmentType || 'full_time'}) matches candidate preference.`);
+    }
+    if (salaryCompatible && (job.salaryAnnualInrMax || job.salaryMax)) {
+      const salLabel = job.salaryLpaMax
+        ? `INR ${job.salaryLpaMin || job.salaryLpaMax}-${job.salaryLpaMax} LPA`
+        : `${job.salaryCurrency || 'USD'} ${(job.salaryMax || job.salaryMin || 0).toLocaleString()}`;
+      reasonsForMatching.push(`Disclosed compensation (${salLabel}) satisfies salary expectation.`);
+    }
+    if (job.employerVerified) {
+      reasonsForMatching.push(`Verified official employer ATS board (${job.source}).`);
+    }
 
     const reasonsForRejection: string[] = [...rejectionReasons];
     if (missingSkillsRaw.length > 0) {
@@ -219,6 +238,9 @@ export class JobMatchingService {
       locationScore,
       seniorityScore,
       keywordsScore,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
     };
 
     const reasoning = this.generateReasoning({
@@ -280,10 +302,21 @@ export class JobMatchingService {
 
   private checkEligibility(
     profile: ICandidateProfileDocument,
-    job: IJobDocument
-  ): { isEligible: boolean; eligibilityReason?: string; rejectionReasons: string[] } {
+    job: IJobDocument,
+    settings?: IAutomationSettingsDocument | null
+  ): {
+    isEligible: boolean;
+    eligibilityReason?: string;
+    rejectionReasons: string[];
+    workModeCompatible: boolean;
+    employmentTypeCompatible: boolean;
+    salaryCompatible: boolean;
+  } {
     const jTitle = job.title.toLowerCase();
     const rejectionReasons: string[] = [];
+    let workModeCompatible = true;
+    let employmentTypeCompatible = true;
+    let salaryCompatible = true;
 
     const candidateIsTech =
       (profile.preferences?.desiredJobTitles || []).some((t: string) =>
@@ -297,7 +330,14 @@ export class JobMatchingService {
         );
       if (!isTechJob) {
         const reason = `Role '${job.title}' is outside candidate target software engineering domain`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
 
       const isNonSoftwareDiscipline =
@@ -306,7 +346,14 @@ export class JobMatchingService {
         );
       if (isNonSoftwareDiscipline) {
         const reason = `Role '${job.title}' is a physical/mechanical engineering discipline, outside candidate software engineering scope`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
 
       const isSalesOrBusiness =
@@ -315,7 +362,14 @@ export class JobMatchingService {
         );
       if (isSalesOrBusiness) {
         const reason = `Role '${job.title}' is a sales/pre-sales role outside candidate development scope`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
     }
 
@@ -325,7 +379,14 @@ export class JobMatchingService {
         ['lead', 'executive'].includes(job.experienceLevel);
       if (isSeniorExecutive) {
         const reason = `Candidate experience (${profile.yearsOfExperience} YOE) is not aligned with Staff/Lead/Principal level role '${job.title}'`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
     }
 
@@ -333,8 +394,35 @@ export class JobMatchingService {
       job.workplaceType === 'onsite' &&
       profile.preferences?.workplaceType === 'remote'
     ) {
+      workModeCompatible = false;
       const reason = 'Job is strictly On-Site while candidate preference is 100% Remote';
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
+    }
+
+    if (
+      settings?.allowedWorkplaceTypes?.length &&
+      !settings.allowedWorkplaceTypes.includes('any') &&
+      job.workplaceType &&
+      job.workplaceType !== 'any' &&
+      !settings.allowedWorkplaceTypes.includes(job.workplaceType)
+    ) {
+      workModeCompatible = false;
+      const reason = `Work mode (${job.workplaceType}) is outside allowed settings (${settings.allowedWorkplaceTypes.join(', ')})`;
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
     }
 
     // Employment type check if specified
@@ -344,34 +432,62 @@ export class JobMatchingService {
       profile.preferences.employmentTypes.length > 0 &&
       !profile.preferences.employmentTypes.includes(job.employmentType)
     ) {
+      employmentTypeCompatible = false;
       rejectionReasons.push(
         `Employment type (${job.employmentType}) differs from preferred (${profile.preferences.employmentTypes.join(', ')})`
       );
     }
 
-    // Salary expectation check when both job maxSalary and candidate minSalary are available in same currency
-    if (
-      job.salaryMax &&
-      profile.preferences?.minSalary &&
-      (!job.salaryCurrency || job.salaryCurrency === profile.preferences.currency) &&
-      job.salaryMax < profile.preferences.minSalary
-    ) {
-      const reason = `Listed max salary (${job.salaryCurrency || 'USD'} ${job.salaryMax}) is below candidate minimum (${profile.preferences.minSalary})`;
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [...rejectionReasons, reason] };
+    // Salary expectation check with INR annual / LPA normalization
+    if (profile.preferences?.minSalary && profile.preferences.minSalary > 0) {
+      const candCurrency = (profile.preferences.currency || 'USD').toUpperCase();
+      const fxToInr: Record<string, number> = { INR: 1, USD: 84, EUR: 91, GBP: 106, CAD: 61, AUD: 55, SGD: 63 };
+      const candMinInr = Math.round(profile.preferences.minSalary * (fxToInr[candCurrency] || 84));
+      const jobMaxInr =
+        job.salaryAnnualInrMax ||
+        (job.salaryMax ? Math.round(job.salaryMax * (fxToInr[(job.salaryCurrency || 'USD').toUpperCase()] || 84)) : undefined);
+
+      if (jobMaxInr && jobMaxInr < candMinInr) {
+        salaryCompatible = false;
+        const reason = `Listed max salary (~INR ${(jobMaxInr / 100000).toFixed(1)} LPA) is below candidate minimum (~INR ${(candMinInr / 100000).toFixed(1)} LPA)`;
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [...rejectionReasons, reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
+      }
     }
 
     if (
       job.country &&
       job.country !== 'Worldwide' &&
       profile.country !== job.country &&
-      !(profile.preferences?.desiredCountries || []).includes(job.country) &&
+      !(profile.preferences?.desiredCountries || []).some(
+        (c) => c.toLowerCase().includes((job.country || '').toLowerCase())
+      ) &&
       job.workplaceType !== 'remote'
     ) {
       const reason = `Work location in ${job.country} is outside candidate authorized countries`;
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [...rejectionReasons, reason] };
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [...rejectionReasons, reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
     }
 
-    return { isEligible: true, rejectionReasons };
+    return {
+      isEligible: true,
+      rejectionReasons,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
+    };
   }
 
   private calculateExperienceScore(
