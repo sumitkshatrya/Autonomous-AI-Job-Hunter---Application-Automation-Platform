@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarCheck, Video, Clock, ExternalLink, Mail } from 'lucide-react';
 import { api } from '../lib/api';
+import { InterviewStudioPanel } from '../components/InterviewStudioPanel';
 
 export const InterviewTrackerPage: React.FC = () => {
   const [interviews, setInterviews] = useState<any[]>([]);
@@ -101,6 +102,8 @@ export const InterviewTrackerPage: React.FC = () => {
           })}
         </div>
       )}
+
+      <InterviewStudioPanel />
     </div>
   );
 };

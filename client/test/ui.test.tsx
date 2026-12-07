@@ -16,6 +16,8 @@ import { DiscoverJobsPage } from '../src/pages/DiscoverJobsPage';
 import { ApplicationReviewModal } from '../src/components/ApplicationReviewModal';
 import { CareerTwinPanel } from '../src/components/CareerTwinPanel';
 import { ResumeStudioPanel } from '../src/components/ResumeStudioPanel';
+import { InterviewStudioPanel } from '../src/components/InterviewStudioPanel';
+import { CareerGrowthPage } from '../src/pages/CareerGrowthPage';
 
 describe('Frontend Stores, Components & UI Screens', () => {
   beforeEach(() => {
@@ -155,5 +157,21 @@ describe('Frontend Stores, Components & UI Screens', () => {
     expect(html).toContain('AI Career Twin &amp; Fact Verification');
     expect(html).toContain('Resume Studio — ATS Analysis, Tailoring &amp; Export');
     expect(html).toContain('Run ATS &amp; Missing Skill Check');
+  });
+
+  it('renders InterviewStudioPanel and CareerGrowthPage cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <InterviewStudioPanel />
+          <CareerGrowthPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('AI Interview Studio — Mock Rounds &amp; Scoring');
+    expect(html).toContain('Start Mock Session');
+    expect(html).toContain('Career Growth &amp; Skill Intelligence');
+    expect(html).toContain('Analyze Skill Gaps &amp; Build Roadmap');
   });
 });

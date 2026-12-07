@@ -11,6 +11,7 @@ import analyticsRoutes from './analytics.routes';
 import settingsRoutes from './settings.routes';
 import adminRoutes from './admin.routes';
 import agentsRoutes from './agents.routes';
+import careerStudioRoutes from './careerStudio.routes';
 
 const router = Router();
 
@@ -26,5 +27,6 @@ router.use('/analytics', analyticsRoutes);
 router.use('/settings', settingsRoutes);
 router.use('/admin', adminRoutes);
 router.use('/agents', agentsRoutes);
+router.use('/career-studio', careerStudioRoutes);
 
 export default router;

@@ -30,3 +30,6 @@ export * from './CandidateFact';
 export * from './FactVerification';
 export * from './DocumentGenerationHistory';
 export * from './AgentExecutionState';
+export * from './InterviewSession';
+export * from './SkillGapReport';
+export * from './CareerRoadmap';
