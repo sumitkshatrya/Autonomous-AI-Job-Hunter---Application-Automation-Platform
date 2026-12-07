@@ -15,6 +15,7 @@ import {
   AgentOrchestratorService,
   ApplicationGenerationService,
   ApplicationSubmissionService,
+  AutonomousHunterService,
   EmailMonitoringService,
   JobDiscoveryService,
   JobMatchingService,
@@ -57,8 +58,20 @@ export async function executeQueueTask(queueName: string, data: Record<string, a
 
   switch (queueName) {
     case QUEUE_NAMES.JOB_DISCOVERY: {
-      const approved = Array.isArray(data?.approvedSources) ? data.approvedSources : undefined;
-      await discoveryService.discoverAllJobs(approved);
+      if (data?.autopilotCycle) {
+        await AutonomousHunterService.getInstance().executeAutonomousCycle(data?.userId);
+        if (typeof data?.recurringIntervalMs === 'number' && data.recurringIntervalMs > 0) {
+          await QueueService.getInstance().addJob(
+            QUEUE_NAMES.JOB_DISCOVERY,
+            'autonomous-autopilot-cycle',
+            { autopilotCycle: true, recurringIntervalMs: data.recurringIntervalMs },
+            { delay: data.recurringIntervalMs, jobId: 'autopilot:global-cycle' }
+          );
+        }
+      } else {
+        const approved = Array.isArray(data?.approvedSources) ? data.approvedSources : undefined;
+        await discoveryService.discoverAllJobs(approved);
+      }
       break;
     }
 

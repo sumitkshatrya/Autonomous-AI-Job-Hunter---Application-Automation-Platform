@@ -9,8 +9,9 @@ import { Resume } from '../models/Resume';
 import { ResumeVersion } from '../models/ResumeVersion';
 import { ResumeIntelligenceService } from './ResumeIntelligenceService';
 import { ConnectorConfiguration } from '../models/ConnectorConfiguration';
+import { AutomationSettings } from '../models/AutomationSettings';
 import { config } from '../config';
-import { decrypt } from '../utils/crypto';
+import { decrypt, hashString } from '../utils/crypto';
 import { logger } from '../utils/logger';
 import { IExecutionLogEntry, SubmissionMethod } from '@autoapply/shared';
 
@@ -22,6 +23,7 @@ export interface SubmissionReceipt {
   screenshotUrl?: string;
   httpStatus?: number;
   verified?: boolean;
+  evidenceType?: 'api_receipt' | 'dom_confirmation' | 'json_response' | 'manual_receipt';
   failureReason?: string;
   requiresManualHandoff?: boolean;
   handoffReason?: string;
@@ -33,6 +35,8 @@ export interface SubmissionReceipt {
 export interface SubmissionOptions {
   dryRun?: boolean;
   resumeFilePath?: string;
+  forceRetry?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface ISubmissionAdapter {
@@ -417,11 +421,27 @@ export class PlaywrightBrowserAdapter implements ISubmissionAdapter {
       });
       const page = await context.newPage();
 
-      // Track POST responses from form submissions
+      // Track POST responses from application form submissions (ignore third-party analytics beacons)
       let lastPostStatus: number | undefined;
       let lastPostBody = '';
+      const targetOrigin = (() => {
+        try {
+          return new URL(job.applicationUrl).origin.toLowerCase();
+        } catch {
+          return '';
+        }
+      })();
       page.on('response', async (res) => {
         if (res.request().method() === 'POST' && res.status() >= 200 && res.status() < 500) {
+          const resUrl = res.url().toLowerCase();
+          const isAnalytics =
+            /google-analytics|googletagmanager|doubleclick|segment\.io|sentry\.io|mixpanel|amplitude|hotjar|facebook\.com\/tr/i.test(
+              resUrl
+            );
+          if (isAnalytics) return;
+          if (targetOrigin && !resUrl.startsWith(targetOrigin) && !/submit|apply|application|candidate/i.test(resUrl)) {
+            return;
+          }
           lastPostStatus = res.status();
           try {
             const ct = res.headers()['content-type'] || '';
@@ -567,7 +587,8 @@ export class PlaywrightBrowserAdapter implements ISubmissionAdapter {
         lastPostStatus !== undefined &&
         lastPostStatus >= 200 &&
         lastPostStatus < 300 &&
-        (!lastPostBody || /success|confirmation|applicationid|id/i.test(lastPostBody));
+        Boolean(lastPostBody) &&
+        /confirmationid|applicationid|"success"\s*:\s*true|submitted|received/i.test(lastPostBody);
 
       if (hasConfirmationText || hasConfirmationUrl || hasJsonSuccess) {
         // Extract real confirmation/reference ID from response JSON or confirmation page if provided by employer
@@ -604,6 +625,7 @@ export class PlaywrightBrowserAdapter implements ISubmissionAdapter {
           submittedAt: new Date(),
           httpStatus: lastPostStatus || 200,
           verified: true,
+          evidenceType: hasJsonSuccess ? 'json_response' : 'dom_confirmation',
           screenshotUrl: screenshotPath,
           details: `Verified employer submission confirmation at ${page.url()}.`,
           logs,
@@ -698,6 +720,7 @@ export class GreenhouseSubmissionAdapter implements ISubmissionAdapter {
           submittedAt: new Date(),
           httpStatus: res.status,
           verified: true,
+          evidenceType: 'api_receipt',
           details: `Official Greenhouse API response (${res.status}): ${res.data?.success || 'Application received'}.`,
           logs,
         };
@@ -759,6 +782,7 @@ export class LeverSubmissionAdapter implements ISubmissionAdapter {
             submittedAt: new Date(),
             httpStatus: res.status,
             verified: true,
+            evidenceType: 'api_receipt',
             details: `Official Lever API confirmation ID: ${res.data.applicationId}`,
             logs,
           };
@@ -791,25 +815,107 @@ export class ApplicationSubmissionService {
       throw new Error(`Application ${applicationId} not found`);
     }
 
-    if (existing.status === 'applied') {
-      logger.info(`Application ${applicationId} is already submitted (idempotency guard).`);
+    const terminalSubmittedStatuses = ['applied', 'under_review', 'interview', 'offer'];
+    if (terminalSubmittedStatuses.includes(existing.status)) {
+      logger.info(`Application ${applicationId} is already in '${existing.status}' state (idempotency guard).`);
       return existing;
     }
 
-    if (existing.status === 'submitting') {
+    if (
+      options.idempotencyKey &&
+      existing.submissionIdempotencyKey &&
+      existing.submissionIdempotencyKey === options.idempotencyKey &&
+      existing.status === 'submitting'
+    ) {
+      throw new Error(`Duplicate submission request suppressed by idempotency key for ${applicationId}.`);
+    }
+
+    if (existing.submissionResult?.uncertainOutcome && !options.forceRetry && !options.dryRun) {
+      logger.warn(
+        `Application ${applicationId} previously had an uncertain submission outcome; requiring manual verification or explicit forceRetry.`
+      );
+      return existing;
+    }
+
+    const staleLockCutoff = new Date(Date.now() - 5 * 60 * 1000);
+    if (
+      existing.status === 'submitting' &&
+      existing.submittingStartedAt &&
+      existing.submittingStartedAt > staleLockCutoff
+    ) {
       throw new Error(`Application ${applicationId} is already being submitted by another worker.`);
     }
 
-    // Atomic state lock to prevent concurrent duplicate submissions
+    // Check cross-job duplicate submission across same user & job duplicateHash
+    const targetJob = await Job.findById(existing.jobId);
+    if (targetJob?.duplicateHash && !options.dryRun) {
+      const siblingJobs = await Job.find({ duplicateHash: targetJob.duplicateHash }).select('_id').lean();
+      const siblingJobIds = siblingJobs.map((j) => j._id);
+      if (siblingJobIds.length > 1) {
+        const duplicateSubmitted = await Application.findOne({
+          _id: { $ne: existing._id },
+          userId: existing.userId,
+          jobId: { $in: siblingJobIds },
+          status: { $in: ['applied', 'submitting', 'under_review', 'interview', 'offer'] },
+        });
+        if (duplicateSubmitted) {
+          throw new Error('Duplicate application prevented: you already submitted to this job listing.');
+        }
+      }
+    }
+
+    // Enforce per-user daily application limit (unless dryRun)
+    if (!options.dryRun) {
+      const settings = await AutomationSettings.findOne({ userId: existing.userId }).lean();
+      const dailyLimit = settings?.dailyApplicationLimit || 25;
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const todaySubmitted = await Application.countDocuments({
+        _id: { $ne: existing._id },
+        userId: existing.userId,
+        status: { $in: ['applied', 'submitting', 'under_review', 'interview', 'offer', 'rejected'] },
+        createdAt: { $gte: startOfDay },
+      });
+      if (todaySubmitted >= dailyLimit) {
+        throw new Error(`Daily application limit (${dailyLimit}) reached for today.`);
+      }
+    }
+
+    // Atomic state lock to prevent concurrent duplicate submissions (with 5-minute stale lock recovery)
+    const allowedStartStatuses = options.dryRun
+      ? ['ready', 'failed', 'draft', 'manual_handoff']
+      : ['ready', 'failed', 'manual_handoff'];
+
+    const previousStatus = existing.status;
     const application = await Application.findOneAndUpdate(
-      { _id: applicationId, status: { $in: ['ready', 'failed', 'draft', 'manual_handoff'] } },
       {
-        $set: { status: 'submitting' },
+        _id: applicationId,
+        $or: [
+          { status: { $in: allowedStartStatuses } },
+          {
+            status: 'submitting',
+            $or: [
+              { submittingStartedAt: { $lt: staleLockCutoff } },
+              { submittingStartedAt: { $exists: false } },
+            ],
+          },
+        ],
+      },
+      {
+        $set: {
+          status: 'submitting',
+          submittingStartedAt: new Date(),
+          lastAttemptAt: new Date(),
+          ...(options.idempotencyKey ? { submissionIdempotencyKey: options.idempotencyKey } : {}),
+        },
+        $inc: { attemptCount: 1 },
         $push: {
           timeline: {
             status: 'submitting',
             changedAt: new Date(),
-            notes: `Acquired atomic submission lock via ${existing.submissionMethod}`,
+            notes: options.dryRun
+              ? `Dry-run validation started via ${existing.submissionMethod}`
+              : `Acquired atomic submission lock via ${existing.submissionMethod}`,
           },
         },
       },
@@ -818,13 +924,14 @@ export class ApplicationSubmissionService {
 
     if (!application) {
       const latest = await Application.findById(applicationId);
-      if (latest?.status === 'applied') return latest;
+      if (latest && terminalSubmittedStatuses.includes(latest.status)) return latest;
       throw new Error(`Could not acquire submission lock for application ${applicationId}`);
     }
 
-    const job = await Job.findById(application.jobId);
+    const job = targetJob || (await Job.findById(application.jobId));
     if (!job) {
       application.status = 'failed';
+      application.submittingStartedAt = undefined;
       application.failureReason = 'Associated job record no longer exists.';
       await application.save();
       throw new Error(`Job not found for application ${applicationId}`);
@@ -832,6 +939,7 @@ export class ApplicationSubmissionService {
 
     if (job.isExpired) {
       application.status = 'failed';
+      application.submittingStartedAt = undefined;
       application.failureReason = 'Job listing has expired prior to submission.';
       application.timeline.push({
         status: 'failed',
@@ -845,6 +953,7 @@ export class ApplicationSubmissionService {
     const profile = await CandidateProfile.findOne({ userId: application.userId });
     if (!profile) {
       application.status = 'failed';
+      application.submittingStartedAt = undefined;
       application.failureReason = 'Candidate profile not found.';
       await application.save();
       throw new Error(`Candidate profile not found for user ${application.userId}`);
@@ -862,31 +971,58 @@ export class ApplicationSubmissionService {
 
     const receipt = await adapter.submit(application, job, profile, options);
     application.executionLogs = [...(application.executionLogs || []), ...receipt.logs].slice(-100);
+    application.submittingStartedAt = undefined;
+
+    if (options.dryRun) {
+      application.status = previousStatus === 'submitting' ? 'ready' : previousStatus;
+      application.timeline.push({
+        status: application.status,
+        changedAt: new Date(),
+        notes: receipt.requiresManualHandoff
+          ? `Dry-run noticed manual handoff condition: ${receipt.handoffReason}`
+          : 'Dry-run form validation completed (application not submitted).',
+      });
+      await application.save();
+      return application;
+    }
 
     if (receipt.success && receipt.verified) {
+      const submittedAt = receipt.submittedAt || new Date();
+      const confirmationId = receipt.confirmationId || `VERIFIED-${Date.now()}`;
       application.status = 'applied';
       application.failureReason = undefined;
       application.handoffReason = undefined;
       application.submissionResult = {
         success: true,
-        confirmationId: receipt.confirmationId,
-        submittedAt: receipt.submittedAt || new Date(),
+        confirmationId,
+        submittedAt,
         details: receipt.details,
         screenshotUrl: receipt.screenshotUrl,
         httpStatus: receipt.httpStatus,
         verified: true,
+        uncertainOutcome: false,
+        evidenceType: receipt.evidenceType || 'dom_confirmation',
+        receiptHash: hashString(`${application._id.toString()}:${confirmationId}:${submittedAt.toISOString()}`),
       };
       application.timeline.push({
         status: 'applied',
         changedAt: new Date(),
         notes: receipt.details || 'Application submitted and confirmed.',
       });
-    } else if (receipt.requiresManualHandoff) {
+    } else if (receipt.requiresManualHandoff || receipt.uncertainOutcome) {
       application.status = 'manual_handoff';
       application.submissionMethod = 'manual_handoff';
       application.failureReason = receipt.failureReason;
       application.handoffReason = receipt.handoffReason || receipt.failureReason;
       application.handoffInstructions = receipt.handoffInstructions;
+      if (receipt.uncertainOutcome) {
+        application.submissionResult = {
+          success: false,
+          verified: false,
+          uncertainOutcome: true,
+          details: receipt.failureReason,
+        };
+      }
       application.timeline.push({
         status: 'manual_handoff',
         changedAt: new Date(),

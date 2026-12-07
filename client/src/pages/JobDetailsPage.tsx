@@ -12,6 +12,7 @@ import {
   Briefcase,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { ApplicationReviewModal } from '../components/ApplicationReviewModal';
 
 export const JobDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -20,6 +21,7 @@ export const JobDetailsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [reviewApplication, setReviewApplication] = useState<any | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warn' | 'error'; msg: string } | null>(null);
 
   const fetchJob = async () => {
@@ -60,27 +62,19 @@ export const JobDetailsPage: React.FC = () => {
     }
   };
 
-  const handlePrepareAndSubmit = async () => {
+  const handlePrepareReview = async () => {
     if (!id) return;
     setApplying(true);
     setFeedback(null);
     try {
       const genRes = await api.post('/applications/generate', {
         jobId: id,
-        submissionMethod: job?.applicationMethod || 'playwright_browser',
+        submissionMethod:
+          job?.applicationMethod && job.applicationMethod !== 'external_redirect'
+            ? job.applicationMethod
+            : 'playwright_browser',
       });
-      const appId = genRes.data.application._id;
-      const subRes = await api.post(`/applications/${appId}/submit`);
-      const app = subRes.data.application;
-      setFeedback({
-        type: app.status === 'applied' ? 'success' : 'warn',
-        msg:
-          app.status === 'applied'
-            ? `Application submitted & verified! Confirmation: ${app.submissionResult?.confirmationId}`
-            : app.status === 'manual_handoff'
-            ? `Manual handoff queued: ${app.handoffReason}`
-            : `Application status: ${app.status} (${app.failureReason || 'See tracker'})`,
-      });
+      setReviewApplication(genRes.data.application);
     } catch (err: any) {
       setFeedback({ type: 'error', msg: err.response?.data?.message || err.message });
     } finally {
@@ -135,12 +129,12 @@ export const JobDetailsPage: React.FC = () => {
           </button>
 
           <button
-            onClick={handlePrepareAndSubmit}
+            onClick={handlePrepareReview}
             disabled={applying || job.isExpired}
             className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>{applying ? 'Processing...' : 'Tailor & Apply'}</span>
+            <span>{applying ? 'Preparing...' : 'Review & Apply'}</span>
           </button>
         </div>
       </div>
@@ -276,6 +270,26 @@ export const JobDetailsPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {reviewApplication && (
+        <ApplicationReviewModal
+          application={reviewApplication}
+          job={job}
+          onClose={() => setReviewApplication(null)}
+          onSubmitted={(app, msg) =>
+            setFeedback({
+              type: app.status === 'applied' ? 'success' : 'warn',
+              msg,
+            })
+          }
+          onSavedDraft={() =>
+            setFeedback({
+              type: 'success',
+              msg: `Draft saved for ${job.company}. Review and submit anytime from Application Tracker.`,
+            })
+          }
+        />
+      )}
     </div>
   );
 };

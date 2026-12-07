@@ -13,6 +13,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { ApplicationReviewModal } from '../components/ApplicationReviewModal';
 
 export const DiscoverJobsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -24,6 +25,7 @@ export const DiscoverJobsPage: React.FC = () => {
   const [source, setSource] = useState('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [applyingJobId, setApplyingJobId] = useState<string | null>(null);
+  const [reviewContext, setReviewContext] = useState<{ application: any; job: any } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -76,24 +78,21 @@ export const DiscoverJobsPage: React.FC = () => {
     }
   };
 
-  const handleApplyAutonomous = async (job: any) => {
+  const handlePrepareReview = async (job: any) => {
     setApplyingJobId(job._id);
     setNotice(null);
     try {
       const genRes = await api.post('/applications/generate', {
         jobId: job._id,
-        submissionMethod: job.applicationMethod || 'playwright_browser',
+        submissionMethod:
+          job.applicationMethod && job.applicationMethod !== 'external_redirect'
+            ? job.applicationMethod
+            : 'playwright_browser',
       });
-      const appId = genRes.data.application._id;
-      const subRes = await api.post(`/applications/${appId}/submit`);
-      const status = subRes.data.application?.status;
-      setNotice(
-        status === 'applied'
-          ? `Confirmed submission to ${job.company} (${subRes.data.application.submissionResult?.confirmationId}).`
-          : status === 'manual_handoff'
-          ? `Manual handoff required for ${job.company}: ${subRes.data.application.handoffReason}`
-          : `Application status for ${job.company}: ${status}`
-      );
+      setReviewContext({
+        application: genRes.data.application,
+        job,
+      });
     } catch (err: any) {
       setNotice(err.response?.data?.message || err.message);
     } finally {
@@ -331,18 +330,30 @@ export const DiscoverJobsPage: React.FC = () => {
                     <ExternalLink className="w-3 h-3" />
                   </a>
                   <button
-                    onClick={() => handleApplyAutonomous(job)}
+                    onClick={() => handlePrepareReview(job)}
                     disabled={applyingJobId === job._id}
                     className="ml-auto h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
                   >
                     <Send className="w-3 h-3" />
-                    <span>{applyingJobId === job._id ? 'Submitting...' : 'Apply'}</span>
+                    <span>{applyingJobId === job._id ? 'Preparing...' : 'Review & Apply'}</span>
                   </button>
                 </div>
               </div>
             );
           })}
         </div>
+      )}
+
+      {reviewContext && (
+        <ApplicationReviewModal
+          application={reviewContext.application}
+          job={reviewContext.job}
+          onClose={() => setReviewContext(null)}
+          onSubmitted={(_app, msg) => setNotice(msg)}
+          onSavedDraft={() =>
+            setNotice(`Draft application package saved for ${reviewContext.job.company}. Review anytime in Application Tracker.`)
+          }
+        />
       )}
     </div>
   );

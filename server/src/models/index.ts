@@ -20,3 +20,4 @@ export * from './AuditLog';
 export * from './AutomationSettings';
 export * from './ConnectorConfiguration';
 export * from './BackgroundTask';
+export * from './SchedulerState';

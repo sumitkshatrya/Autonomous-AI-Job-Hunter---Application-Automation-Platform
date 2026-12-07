@@ -54,59 +54,73 @@ export class JobMatchingService {
     const { isEligible, eligibilityReason, rejectionReasons } = this.checkEligibility(profile, job);
 
     // 2. Comprehensive Skills & Project Tech Match (35%)
-    const profileSkillNames = (profile.skills || []).map((s) => s.name.toLowerCase());
+    const profileSkillNames = (profile.skills || []).map((s) => s.name).filter(Boolean);
     const projectTechNames = (profile.projects || []).flatMap((p) =>
-      (p.technologiesUsed || []).map((t) => t.toLowerCase())
+      (p.technologiesUsed || []).filter(Boolean)
     );
     const workTechNames = (profile.workHistory || []).flatMap((w) =>
-      (w.technologiesUsed || []).map((t) => t.toLowerCase())
+      (w.technologiesUsed || []).filter(Boolean)
     );
-    const candidateSkills = Array.from(new Set([...profileSkillNames, ...projectTechNames, ...workTechNames]));
+    const candidateSkillsRaw = Array.from(
+      new Set([...profileSkillNames, ...projectTechNames, ...workTechNames].map((s) => s.trim()))
+    );
+    const candidateSkillNormMap = new Map<string, string>();
+    for (const s of candidateSkillsRaw) {
+      const norm = this.normalizeSkill(s);
+      if (norm && !candidateSkillNormMap.has(norm)) {
+        candidateSkillNormMap.set(norm, s);
+      }
+    }
 
-    const fullJobText = `${job.title} ${job.description || ''} ${(job.skillsRequired || []).join(' ')} ${(job.requirements || []).join(' ')}`.toLowerCase();
-    const jobSpecifiedSkills = (job.skillsRequired || []).map((s) => s.toLowerCase());
+    const fullJobText = `${job.title} ${job.description || ''} ${(job.skillsRequired || []).join(' ')} ${(job.requirements || []).join(' ')}`;
+    const jobSpecifiedSkills = Array.from(
+      new Set((job.skillsRequired || []).map((s) => s.trim()).filter(Boolean))
+    );
+    const effectiveJobSkills =
+      jobSpecifiedSkills.length > 0
+        ? jobSpecifiedSkills
+        : this.extractSkillsFromText(fullJobText);
 
     const matchedSkillsRaw: string[] = [];
     const missingSkillsRaw: string[] = [];
+    const seenMatchedNorm = new Set<string>();
+    const seenMissingNorm = new Set<string>();
 
-    for (const skill of candidateSkills) {
-      const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const isPresent =
-        skill.length <= 3
-          ? new RegExp(`\\b${escaped}\\b`, 'i').test(fullJobText)
-          : fullJobText.includes(skill);
-      if (isPresent && !matchedSkillsRaw.includes(skill)) {
-        matchedSkillsRaw.push(skill);
+    for (const reqSkill of effectiveJobSkills) {
+      const reqNorm = this.normalizeSkill(reqSkill);
+      if (!reqNorm) continue;
+
+      const matched =
+        candidateSkillNormMap.has(reqNorm) ||
+        this.isSkillMentionedInText(reqSkill, candidateSkillsRaw.join(' '));
+
+      if (matched) {
+        if (!seenMatchedNorm.has(reqNorm)) {
+          seenMatchedNorm.add(reqNorm);
+          matchedSkillsRaw.push(reqSkill);
+        }
+      } else if (!seenMissingNorm.has(reqNorm)) {
+        seenMissingNorm.add(reqNorm);
+        missingSkillsRaw.push(reqSkill);
       }
     }
 
-    for (const reqSkill of jobSpecifiedSkills) {
-      const isMatched = candidateSkills.some(
-        (cand) => cand === reqSkill || cand.includes(reqSkill) || reqSkill.includes(cand)
-      );
-      if (isMatched) {
-        if (!matchedSkillsRaw.includes(reqSkill)) matchedSkillsRaw.push(reqSkill);
-      } else {
-        if (!missingSkillsRaw.includes(reqSkill)) missingSkillsRaw.push(reqSkill);
+    // Also include candidate skills that explicitly appear in the job text when no structured skills were listed
+    if (jobSpecifiedSkills.length === 0) {
+      for (const candSkill of candidateSkillsRaw) {
+        const candNorm = this.normalizeSkill(candSkill);
+        if (candNorm && !seenMatchedNorm.has(candNorm) && this.isSkillMentionedInText(candSkill, fullJobText)) {
+          seenMatchedNorm.add(candNorm);
+          matchedSkillsRaw.push(candSkill);
+        }
       }
     }
 
-    let skillMatchRatio = 0.2;
-    if (jobSpecifiedSkills.length > 0) {
-      const covered = jobSpecifiedSkills.length - missingSkillsRaw.length;
-      skillMatchRatio = Math.max(0.1, Math.min(1, covered / jobSpecifiedSkills.length));
-      if (matchedSkillsRaw.length >= 4 && skillMatchRatio < 0.85) {
-        skillMatchRatio = Math.max(skillMatchRatio, 0.85);
-      }
-    } else if (matchedSkillsRaw.length >= 4) {
-      skillMatchRatio = 1.0;
-    } else if (matchedSkillsRaw.length === 3) {
-      skillMatchRatio = 0.85;
-    } else if (matchedSkillsRaw.length === 2) {
-      skillMatchRatio = 0.7;
-    } else if (matchedSkillsRaw.length === 1) {
-      skillMatchRatio = 0.5;
-    }
+    const totalEvaluatedSkills = matchedSkillsRaw.length + missingSkillsRaw.length;
+    const skillMatchRatio =
+      totalEvaluatedSkills > 0
+        ? Math.max(0, Math.min(1, matchedSkillsRaw.length / totalEvaluatedSkills))
+        : 0;
     const skillsScore = Math.round(skillMatchRatio * weights.skills);
 
     // 3. Experience Match (25%)
@@ -389,7 +403,10 @@ export class JobMatchingService {
     if (candidateYears >= targetYears) {
       return maxWeight;
     }
-    const ratio = Math.max(0.1, candidateYears / Math.max(1, targetYears));
+    if (candidateYears <= 0) {
+      return 0;
+    }
+    const ratio = Math.max(0, Math.min(1, candidateYears / Math.max(1, targetYears)));
     return Math.round(ratio * maxWeight);
   }
 
@@ -444,13 +461,70 @@ export class JobMatchingService {
     maxWeight: number
   ): number {
     if (job.workplaceType === 'remote') return maxWeight;
+    const jobLoc = (job.location || '').trim().toLowerCase();
+    const jobCountry = (job.country || '').trim().toLowerCase();
+    const candLoc = (profile.currentLocation || '').trim().toLowerCase();
+    const candCountry = (profile.country || '').trim().toLowerCase();
+
     if (
-      job.location.toLowerCase().includes(profile.currentLocation.toLowerCase()) ||
-      job.country.toLowerCase() === profile.country.toLowerCase()
+      (candLoc && jobLoc && (jobLoc.includes(candLoc) || candLoc.includes(jobLoc))) ||
+      (candCountry && jobCountry && jobCountry === candCountry) ||
+      (profile.preferences?.desiredCountries || []).some(
+        (c) => c && jobCountry && c.trim().toLowerCase() === jobCountry
+      )
     ) {
       return maxWeight;
     }
-    return Math.round(maxWeight * 0.5);
+    return Math.round(maxWeight * 0.4);
+  }
+
+  private normalizeSkill(skill: string): string {
+    const cleaned = (skill || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const aliasMap: Record<string, string> = {
+      'react.js': 'react',
+      reactjs: 'react',
+      'node.js': 'node',
+      nodejs: 'node',
+      'express.js': 'express',
+      expressjs: 'express',
+      'next.js': 'nextjs',
+      'vue.js': 'vue',
+      vuejs: 'vue',
+      js: 'javascript',
+      ts: 'typescript',
+      'rest api': 'rest apis',
+      restful: 'rest apis',
+      postgres: 'postgresql',
+      mongo: 'mongodb',
+      k8s: 'kubernetes',
+      'c#': 'csharp',
+      'c++': 'cpp',
+      golang: 'go',
+    };
+    return aliasMap[cleaned] || cleaned;
+  }
+
+  private isSkillMentionedInText(skill: string, text: string): boolean {
+    const normSkill = this.normalizeSkill(skill);
+    if (!normSkill || !text) return false;
+    const rawLower = skill.trim().toLowerCase();
+    const escapedRaw = rawLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedNorm = normSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(
+      `(?:^|[^a-z0-9_+#.])(?:${escapedRaw}|${escapedNorm})(?:$|[^a-z0-9_+#.])`,
+      'i'
+    );
+    return pattern.test(text);
+  }
+
+  private extractSkillsFromText(text: string): string[] {
+    const dictionary = [
+      'TypeScript', 'JavaScript', 'React', 'Next.js', 'Node.js', 'Express', 'MongoDB',
+      'PostgreSQL', 'MySQL', 'Redis', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'Azure',
+      'Python', 'Java', 'Go', 'C++', 'C#', 'GraphQL', 'REST APIs', 'Tailwind CSS',
+      'HTML', 'CSS', 'Git', 'CI/CD', 'Microservices', 'Playwright', 'Linux',
+    ];
+    return dictionary.filter((skill) => this.isSkillMentionedInText(skill, text));
   }
 
   private calculateSeniorityScore(
@@ -471,10 +545,10 @@ export class JobMatchingService {
     job: IJobDocument,
     maxWeight: number
   ): number {
-    const desc = job.description.toLowerCase();
+    const desc = `${job.title || ''} ${job.description || ''}`;
     let hitCount = 0;
-    for (const skill of profile.skills) {
-      if (desc.includes(skill.name.toLowerCase())) {
+    for (const skill of profile.skills || []) {
+      if (this.isSkillMentionedInText(skill.name, desc)) {
         hitCount++;
       }
     }

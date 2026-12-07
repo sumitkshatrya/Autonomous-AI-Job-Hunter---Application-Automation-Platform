@@ -132,6 +132,21 @@ const RootEntry: React.FC = () => {
   );
 };
 
+const OnboardingGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading } = useAuthStore();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen app-shell bg-[#090b10] flex items-center justify-center text-slate-500 text-xs">
+        Initializing workspace...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+};
+
 export const App: React.FC = () => {
   const { checkAuth } = useAuthStore();
 
@@ -148,11 +163,9 @@ export const App: React.FC = () => {
         <Route
           path="/onboarding"
           element={
-            useAuthStore.getState().isAuthenticated || localStorage.getItem('autoapply_token') ? (
+            <OnboardingGuard>
               <OnboardingWizardPage />
-            ) : (
-              <Navigate to="/login" replace />
-            )
+            </OnboardingGuard>
           }
         />
 

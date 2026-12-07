@@ -12,5 +12,6 @@ router.use(enforceTenantIsolation);
 router.get('/', asyncHandler(SettingsController.getSettings));
 router.put('/', asyncHandler(SettingsController.updateSettings));
 router.get('/integrations', asyncHandler(SettingsController.getIntegrationsHealth));
+router.post('/integrations/check', asyncHandler(SettingsController.checkConnectorsHealth));
 
 export default router;

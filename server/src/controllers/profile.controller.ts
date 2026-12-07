@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import mongoose from 'mongoose';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { CandidateProfile } from '../models/CandidateProfile';
 import { Resume } from '../models/Resume';
@@ -167,6 +168,11 @@ export class ProfileController {
   }
 
   public static async downloadResumeVersion(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid resume version ID' });
+      return;
+    }
+
     const version = await ResumeVersion.findOne({ _id: req.params.id, userId: req.userId });
     if (!version) {
       res.status(404).json({ success: false, message: 'Resume version not found' });
@@ -175,7 +181,7 @@ export class ProfileController {
 
     const format = (req.query.format as string || 'pdf').toLowerCase();
     const profile = await CandidateProfile.findOne({ userId: req.userId });
-    const baseResume = await Resume.findById(version.baseResumeId);
+    const baseResume = await Resume.findOne({ _id: version.baseResumeId, userId: req.userId });
     const snap = baseResume?.parsedProfileSnapshot || {};
 
     const details = {

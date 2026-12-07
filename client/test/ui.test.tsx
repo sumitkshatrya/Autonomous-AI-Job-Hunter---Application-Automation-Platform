@@ -11,6 +11,7 @@ import { LandingPage } from '../src/pages/LandingPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { RegisterPage } from '../src/pages/RegisterPage';
 import { BillingPage } from '../src/pages/BillingPage';
+import { ApplicationReviewModal } from '../src/components/ApplicationReviewModal';
 
 describe('Frontend Stores, Components & UI Screens', () => {
   beforeEach(() => {
@@ -92,5 +93,32 @@ describe('Frontend Stores, Components & UI Screens', () => {
     );
     expect(billingHtml).toContain('Starter Candidate');
     expect(billingHtml).toContain('Pro Autonomous Hunter');
+  });
+
+  it('renders ApplicationReviewModal with explicit approval controls and disabled submit before consent', () => {
+    const modalHtml = renderToString(
+      <ApplicationReviewModal
+        application={{
+          _id: 'app-1',
+          submissionMethod: 'greenhouse_api',
+          coverLetter: 'Dear Stripe Hiring Team...',
+          answers: [{ question: 'Are you authorized?', answer: 'Yes' }],
+          tailoredResumeContent: '# Jane Doe\nVerified Resume',
+          tailoredResumeId: { atsScore: 88 },
+        }}
+        job={{
+          title: 'Full Stack Engineer',
+          company: 'Stripe',
+          applicationUrl: 'https://boards.greenhouse.io/stripe/jobs/1',
+        }}
+        onClose={() => {}}
+        onSubmitted={() => {}}
+      />
+    );
+    expect(modalHtml).toContain('Review &amp; Approve Application');
+    expect(modalHtml).toContain('Dear Stripe Hiring Team...');
+    expect(modalHtml).toContain('Are you authorized?');
+    expect(modalHtml).toContain('Approve &amp; Submit');
+    expect(modalHtml).toContain('disabled=""');
   });
 });

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Send, Eye, RefreshCw, CheckCircle2, AlertTriangle, ExternalLink } from 'lucide-react';
 import { StatusPill } from '../components/StatusPill';
+import { ApplicationReviewModal } from '../components/ApplicationReviewModal';
 import { api } from '../lib/api';
 
 export const ApplicationsPage: React.FC = () => {
   const [applications, setApplications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedApp, setSelectedApp] = useState<any>(null);
+  const [reviewApp, setReviewApp] = useState<any>(null);
   const [statusFilter, setStatusFilter] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [handoffConfirmationId, setHandoffConfirmationId] = useState('');
@@ -29,22 +31,6 @@ export const ApplicationsPage: React.FC = () => {
   useEffect(() => {
     fetchApps();
   }, [statusFilter]);
-
-  const handleSubmitApp = async (appId: string) => {
-    setIsSubmitting(true);
-    try {
-      await api.post(`/applications/${appId}/submit`);
-      await fetchApps();
-      if (selectedApp?._id === appId) {
-        const updated = await api.get(`/applications/${appId}`);
-        setSelectedApp(updated.data.application);
-      }
-    } catch (err: any) {
-      alert(`Error submitting: ${err.response?.data?.message || err.message}`);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   const handleCompleteHandoff = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -144,12 +130,12 @@ export const ApplicationsPage: React.FC = () => {
                       </button>
                       {app.status === 'ready' && (
                         <button
-                          onClick={() => handleSubmitApp(app._id)}
+                          onClick={() => setReviewApp(app)}
                           disabled={isSubmitting}
                           className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1"
                         >
                           <Send className="w-3 h-3" />
-                          <span>Submit</span>
+                          <span>Review &amp; Submit</span>
                         </button>
                       )}
                     </td>
@@ -279,6 +265,20 @@ export const ApplicationsPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {reviewApp && (
+        <ApplicationReviewModal
+          application={reviewApp}
+          job={reviewApp.jobId}
+          onClose={() => setReviewApp(null)}
+          onSubmitted={async () => {
+            await fetchApps();
+          }}
+          onSavedDraft={async () => {
+            await fetchApps();
+          }}
+        />
       )}
     </div>
   );

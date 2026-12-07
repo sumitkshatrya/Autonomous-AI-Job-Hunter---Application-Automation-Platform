@@ -2,6 +2,7 @@ import { Application } from '../models/Application';
 import { EmailAccount } from '../models/EmailAccount';
 import { Notification } from '../models/Notification';
 import { OutreachMessage } from '../models/OutreachMessage';
+import { RecruiterContact } from '../models/RecruiterContact';
 import { ICandidateProfileDocument } from '../models/CandidateProfile';
 import { GoogleOAuthService } from './GoogleOAuthService';
 import { AIService } from './AIService';
@@ -274,11 +275,17 @@ Return JSON:
     const analysis = await this.classifyEmailReply(senderEmail, subject, body);
     logger.info(`Classified reply from ${senderEmail} as: ${analysis.classification}`);
 
-    // Update OutreachMessage if matching recruiter email exists
-    await OutreachMessage.findOneAndUpdate(
-      { userId, status: { $in: ['sent', 'delivered'] } },
-      { status: 'replied', repliedAt: new Date() }
-    );
+    // Update OutreachMessage only if matching recruiter email exists for this user
+    const matchingRecruiter = await RecruiterContact.findOne({
+      userId,
+      email: senderEmail.toLowerCase().trim(),
+    }).select('_id');
+    if (matchingRecruiter) {
+      await OutreachMessage.findOneAndUpdate(
+        { userId, recruiterId: matchingRecruiter._id, status: { $in: ['sent', 'delivered'] } },
+        { status: 'replied', repliedAt: new Date() }
+      );
+    }
 
     // Link email to the matching application by company name or sender domain
     let updatedApplication = false;

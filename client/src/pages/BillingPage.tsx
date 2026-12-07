@@ -74,7 +74,7 @@ export const BillingPage: React.FC = () => {
     },
   ];
 
-  const maxDailyApps = settings?.maxDailyApplications ?? 15;
+  const maxDailyApps = settings?.dailyApplicationLimit ?? 25;
   const submittedToday = metrics?.applicationsSubmitted ?? 0;
 
   return (
@@ -103,12 +103,12 @@ export const BillingPage: React.FC = () => {
         </div>
         <div className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-1">
           <span className="text-xs text-slate-400">Daily Outreach Cap</span>
-          <p className="text-2xl font-bold text-adaptive text-white">{settings?.maxDailyEmails ?? 10} / day</p>
+          <p className="text-2xl font-bold text-adaptive text-white">{settings?.dailyEmailOutreachLimit ?? 15} / day</p>
           <p className="text-[11px] text-slate-500">Autopilot: {settings?.enabled ? 'Active' : 'Paused'}</p>
         </div>
         <div className="p-5 rounded-2xl surface-panel bg-[#0f131d] border border-slate-800/80 space-y-1">
           <span className="text-xs text-slate-400">Minimum Match Threshold</span>
-          <p className="text-2xl font-bold text-adaptive text-white">{settings?.minMatchScore ?? 75}%</p>
+          <p className="text-2xl font-bold text-adaptive text-white">{settings?.autoApplyThreshold ?? 75}%</p>
           <p className="text-[11px] text-slate-500">
             Active hours: {settings?.workingHours?.enabled ? `${settings.workingHours.startHour}:00-${settings.workingHours.endHour}:00 UTC` : '24/7'}
           </p>

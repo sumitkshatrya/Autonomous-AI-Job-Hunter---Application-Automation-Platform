@@ -23,6 +23,19 @@ export const errorHandler = (
     return;
   }
 
+  if (
+    err?.name === 'MulterError' ||
+    err?.message === 'Only PDF and DOCX files are allowed' ||
+    err?.name === 'CastError' ||
+    err?.name === 'ValidationError'
+  ) {
+    res.status(400).json({
+      success: false,
+      message: err.name === 'CastError' ? 'Invalid resource identifier' : err.message,
+    });
+    return;
+  }
+
   const statusCode = err.statusCode || err.status || 500;
   const message = err.message || 'Internal server error';
 

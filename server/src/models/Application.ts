@@ -27,7 +27,16 @@ export interface IApplicationDocument extends Document {
     screenshotUrl?: string;
     httpStatus?: number;
     verified?: boolean;
+    uncertainOutcome?: boolean;
+    evidenceType?: 'api_receipt' | 'dom_confirmation' | 'json_response' | 'manual_receipt';
+    receiptHash?: string;
   };
+  approvedByUser?: boolean;
+  approvedAt?: Date;
+  submittingStartedAt?: Date;
+  submissionIdempotencyKey?: string;
+  attemptCount?: number;
+  lastAttemptAt?: Date;
   failureReason?: string;
   handoffReason?: string;
   handoffInstructions?: string;
@@ -111,7 +120,16 @@ const ApplicationSchema = new Schema<IApplicationDocument>(
       screenshotUrl: { type: String },
       httpStatus: { type: Number },
       verified: { type: Boolean },
+      uncertainOutcome: { type: Boolean },
+      evidenceType: { type: String },
+      receiptHash: { type: String },
     },
+    approvedByUser: { type: Boolean, default: false },
+    approvedAt: { type: Date },
+    submittingStartedAt: { type: Date },
+    submissionIdempotencyKey: { type: String, sparse: true },
+    attemptCount: { type: Number, default: 0 },
+    lastAttemptAt: { type: Date },
     failureReason: { type: String },
     handoffReason: { type: String },
     handoffInstructions: { type: String },

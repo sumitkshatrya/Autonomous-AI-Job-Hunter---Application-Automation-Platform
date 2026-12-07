@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Job } from '../models/Job';
 import { AutomationSettings } from '../models/AutomationSettings';
 import { CandidateProfile } from '../models/CandidateProfile';
@@ -63,6 +64,10 @@ export class JobsController {
   }
 
   public static async getJobById(req: Request, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid job ID' });
+      return;
+    }
     const job = await Job.findById(req.params.id);
     if (!job) {
       res.status(404).json({ success: false, message: 'Job not found' });
@@ -73,6 +78,10 @@ export class JobsController {
   }
 
   public static async verifyJob(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid job ID' });
+      return;
+    }
     const job = await Job.findById(req.params.id);
     if (!job) {
       res.status(404).json({ success: false, message: 'Job not found' });
@@ -108,15 +117,16 @@ export class JobsController {
   }
 
   public static async getAutopilotStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const engineStatus = autopilotService.getStatus();
-    const [settings, queueBackend, pendingHandoffs, failedTasks, activeWorkers] = await Promise.all([
-      req.userId ? AutomationSettings.findOne({ userId: req.userId }) : null,
+    const userId = req.userId!;
+    const [engineStatus, settings, queueBackend, pendingHandoffs, failedTasks, activeWorkers] = await Promise.all([
+      autopilotService.getDurableStatus(),
+      AutomationSettings.findOne({ userId }),
       queueService.getBackendHealth(),
-      req.userId ? Application.countDocuments({ userId: req.userId, status: 'manual_handoff' }) : 0,
-      BackgroundTask.find({ status: { $in: ['failed', 'dead_letter'] } })
+      Application.countDocuments({ userId, status: 'manual_handoff' }),
+      BackgroundTask.find({ userId, status: { $in: ['failed', 'dead_letter'] } })
         .sort({ updatedAt: -1 })
         .limit(10),
-      BackgroundTask.countDocuments({ status: 'processing' }),
+      BackgroundTask.countDocuments({ userId, status: 'processing' }),
     ]);
 
     res.json({

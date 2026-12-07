@@ -12,6 +12,7 @@ router.use(enforceTenantIsolation);
 router.get('/', asyncHandler(ApplicationsController.listApplications));
 router.get('/:id', asyncHandler(ApplicationsController.getApplicationById));
 router.post('/generate', asyncHandler(ApplicationsController.generateApplication));
+router.patch('/:id/package', asyncHandler(ApplicationsController.updateApplicationPackage));
 router.post('/:id/submit', asyncHandler(ApplicationsController.submitApplication));
 router.post('/:id/complete-handoff', asyncHandler(ApplicationsController.completeManualHandoff));
 router.patch('/:id/status', asyncHandler(ApplicationsController.updateStatus));

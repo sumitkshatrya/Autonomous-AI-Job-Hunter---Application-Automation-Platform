@@ -172,6 +172,60 @@ export class QueueService extends EventEmitter {
   }
 
   /**
+   * Registers a durable recurring job via BullMQ repeat (when Redis connected) and/or MongoDB BackgroundTask.
+   */
+  public async scheduleRecurringJob(
+    queueName: string,
+    jobName: string,
+    data: Record<string, any>,
+    intervalMs: number,
+    dedupKey: string
+  ): Promise<{ backend: 'bullmq_redis' | 'mongodb'; scheduled: boolean }> {
+    if (this.redisConnected && this.queues.has(queueName)) {
+      const queue = this.queues.get(queueName)!;
+      await queue.upsertJobScheduler(
+        dedupKey,
+        { every: intervalMs },
+        { name: jobName, data }
+      );
+      return { backend: 'bullmq_redis', scheduled: true };
+    }
+
+    const existing = await BackgroundTask.findOne({
+      queueName,
+      dedupKey,
+      status: { $in: ['pending', 'processing'] },
+    });
+    if (!existing) {
+      await BackgroundTask.create({
+        queueName,
+        jobName,
+        dedupKey,
+        data: { ...data, recurringIntervalMs: intervalMs },
+        status: 'pending',
+        attempts: 0,
+        maxAttempts: 3,
+        runAt: new Date(Date.now() + 5000),
+      });
+    }
+    return { backend: 'mongodb', scheduled: true };
+  }
+
+  /**
+   * Cancels a recurring scheduled job from BullMQ and MongoDB BackgroundTask.
+   */
+  public async removeRecurringJob(queueName: string, dedupKey: string): Promise<void> {
+    if (this.redisConnected && this.queues.has(queueName)) {
+      const queue = this.queues.get(queueName)!;
+      await queue.removeJobScheduler(dedupKey).catch(() => {});
+    }
+    await BackgroundTask.updateMany(
+      { queueName, dedupKey, status: 'pending' },
+      { $set: { status: 'canceled', lastError: 'Recurring schedule stopped' } }
+    ).catch(() => {});
+  }
+
+  /**
    * Moves exhausted tasks to dead-letter state / DLQ
    */
   public async moveToDeadLetter(taskId: string, errorMessage: string): Promise<void> {

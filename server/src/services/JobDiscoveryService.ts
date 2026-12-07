@@ -40,7 +40,42 @@ export interface RawJobPayload {
   rawData?: Record<string, any>;
 }
 
+export const DEFAULT_COMPANY_BOARDS = {
+  greenhouse: [
+    'cloudflare', 'canonical', 'elastic', 'stripe', 'razorpay', 'postman', 'browserstack',
+    'datadog', 'gitlab', 'figma', 'coinbase', 'airbnb', 'twilio', 'mongodb', 'vercel',
+  ],
+  lever: [
+    'spotify', 'atlassian', 'netflix', 'meesho', 'cred', 'swiggy', 'zeta', 'plaid',
+  ],
+  ashby: [
+    'posthog', 'linear', 'supabase', 'ramp', 'notion', 'replit', 'vanta', 'deel',
+  ],
+  workable: [
+    'workable', 'paystack', 'remote',
+  ],
+};
+
 export class JobDiscoveryService {
+  /**
+   * Loads configurable ATS board slugs from ConnectorConfiguration or falls back to curated registry.
+   */
+  private async resolveBoardSlugs(
+    source: 'greenhouse' | 'lever' | 'ashby' | 'workable'
+  ): Promise<string[]> {
+    try {
+      const cfg = await ConnectorConfiguration.findOne({ source }).lean();
+      if (cfg && cfg.isEnabled === false) return [];
+      const custom = cfg?.settings?.boardSlugs;
+      if (Array.isArray(custom) && custom.length > 0) {
+        return custom.map((s: any) => String(s).trim()).filter(Boolean);
+      }
+    } catch {
+      // Non-fatal in unit tests without DB connection
+    }
+    return DEFAULT_COMPANY_BOARDS[source];
+  }
+
   /**
    * Discovers and normalizes genuine, real-time jobs from verified public ATS APIs and permitted feeds.
    * STRICT ZERO-SEED POLICY: Only real jobs with genuine public application links are discovered.
@@ -51,22 +86,37 @@ export class JobDiscoveryService {
   ): Promise<{
     totalDiscovered: number;
     totalNew: number;
-    sourceBreakdown: Record<string, { discovered: number; newCount: number; status: string }>;
+    sourceBreakdown: Record<string, { discovered: number; newCount: number; status: string; errorMessage?: string }>;
   }> {
     let totalDiscovered = 0;
     let totalNew = 0;
-    const sourceBreakdown: Record<string, { discovered: number; newCount: number; status: string }> = {};
+    const sourceBreakdown: Record<string, { discovered: number; newCount: number; status: string; errorMessage?: string }> = {};
+
+    const [ghSlugs, leverSlugs, ashbySlugs, workableSlugs] = await Promise.all([
+      this.resolveBoardSlugs('greenhouse'),
+      this.resolveBoardSlugs('lever'),
+      this.resolveBoardSlugs('ashby'),
+      this.resolveBoardSlugs('workable'),
+    ]);
 
     const sourceRunners: Array<{ source: JobSource; fn: () => Promise<RawJobPayload[]> }> = [
-      { source: 'remotive', fn: () => this.fetchRemotiveJobs() },
-      { source: 'greenhouse', fn: () => this.fetchGreenhouseSampleJobs('cloudflare') },
-      { source: 'greenhouse', fn: () => this.fetchGreenhouseSampleJobs('canonical') },
-      { source: 'greenhouse', fn: () => this.fetchGreenhouseSampleJobs('elastic') },
-      { source: 'lever', fn: () => this.fetchLeverSampleJobs('spotify') },
-      { source: 'lever', fn: () => this.fetchLeverSampleJobs('atlassian') },
-      { source: 'ashby', fn: () => this.fetchAshbyJobs('posthog') },
-      { source: 'ashby', fn: () => this.fetchAshbyJobs('linear') },
-      { source: 'workable', fn: () => this.fetchWorkableJobs('workable') },
+      { source: 'remotive', fn: () => this.fetchRemotiveJobs('software-dev', 60) },
+      ...ghSlugs.map((slug) => ({
+        source: 'greenhouse' as JobSource,
+        fn: () => this.fetchGreenhouseSampleJobs(slug),
+      })),
+      ...leverSlugs.map((slug) => ({
+        source: 'lever' as JobSource,
+        fn: () => this.fetchLeverSampleJobs(slug),
+      })),
+      ...ashbySlugs.map((slug) => ({
+        source: 'ashby' as JobSource,
+        fn: () => this.fetchAshbyJobs(slug),
+      })),
+      ...workableSlugs.map((slug) => ({
+        source: 'workable' as JobSource,
+        fn: () => this.fetchWorkableJobs(slug),
+      })),
       { source: 'arbeitnow', fn: () => this.fetchArbeitnowJobs() },
       { source: 'jobicy', fn: () => this.fetchJobicyJobs() },
       { source: 'remoteok', fn: () => this.fetchRemoteOKJobs() },
@@ -79,6 +129,7 @@ export class JobDiscoveryService {
       { source: 'wellfound', fn: () => this.fetchWellfoundJobs() },
       { source: 'ycombinator', fn: () => this.fetchYCombinatorJobs() },
       { source: 'ycombinator', fn: () => this.fetchHackerNewsStartupJobs() },
+      { source: 'career_page', fn: () => this.fetchPublicCareerPageJobs() },
     ];
 
     const allowedSet =
@@ -106,8 +157,10 @@ export class JobDiscoveryService {
         sourceBreakdown[runner.source].discovered += jobs.length;
         fetchedBatches.push(...jobs);
       } else {
-        logger.error(`Error in live discovery source ${runner.source}: ${settled.reason?.message || settled.reason}`);
-        sourceBreakdown[runner.source].status = 'error';
+        const errMsg = settled.reason?.message || String(settled.reason);
+        logger.error(`Error in live discovery source ${runner.source}: ${errMsg}`);
+        sourceBreakdown[runner.source].status = 'failed';
+        sourceBreakdown[runner.source].errorMessage = errMsg;
       }
     }
 
@@ -118,12 +171,15 @@ export class JobDiscoveryService {
       Object.entries(sourceBreakdown).map(async ([src, stats]) => {
         const addedForSource = bulkStats.insertedBySource[src] || 0;
         stats.newCount += addedForSource;
+        const syncStatus =
+          stats.discovered > 0 ? 'success' : stats.status === 'failed' ? 'failed' : 'partial';
         await ConnectorConfiguration.findOneAndUpdate(
           { source: src },
           {
             $set: {
               lastSyncAt: new Date(),
-              lastSyncStatus: stats.discovered > 0 ? 'success' : stats.status === 'error' ? 'error' : 'partial',
+              lastSyncStatus: syncStatus,
+              errorMessage: syncStatus === 'failed' ? stats.errorMessage : undefined,
             },
             $inc: { jobsFetchedTotal: addedForSource },
           }
@@ -1092,8 +1148,91 @@ export class JobDiscoveryService {
     return [];
   }
 
-  public async fetchPublicCareerPageJobs(): Promise<RawJobPayload[]> {
-    return [];
+  /**
+   * Public Company Career Page Connector (JSON-LD Schema.org JobPosting parser)
+   * Only fetches explicitly configured public HTTPS career page URLs (blocks private/loopback SSRF).
+   */
+  public async fetchPublicCareerPageJobs(careerUrls?: string[]): Promise<RawJobPayload[]> {
+    let urls = careerUrls || [];
+    if (urls.length === 0) {
+      try {
+        const cfg = await ConnectorConfiguration.findOne({ source: 'career_page' }).lean();
+        if (cfg && cfg.isEnabled === false) return [];
+        if (Array.isArray(cfg?.settings?.careerUrls)) {
+          urls = cfg.settings.careerUrls.map((u: any) => String(u).trim()).filter(Boolean);
+        }
+      } catch {
+        return [];
+      }
+    }
+
+    if (urls.length === 0) return [];
+
+    const results: RawJobPayload[] = [];
+    for (const rawUrl of urls.slice(0, 15)) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+        const host = parsed.hostname.toLowerCase();
+        if (
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host.startsWith('10.') ||
+          host.startsWith('192.168.') ||
+          host === '169.254.169.254'
+        ) {
+          continue;
+        }
+
+        const response = await axios.get(rawUrl, {
+          timeout: 10000,
+          headers: { 'User-Agent': 'AutoApplyAI/2.0' },
+        });
+        const html = typeof response.data === 'string' ? response.data : '';
+        const ldJsonMatches = html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+
+        for (const tag of ldJsonMatches) {
+          const jsonText = tag.replace(/<script[^>]*>/i, '').replace(/<\/script>/i, '').trim();
+          try {
+            const parsedJson = JSON.parse(jsonText);
+            const items = Array.isArray(parsedJson) ? parsedJson : [parsedJson];
+            for (const item of items) {
+              if (item?.['@type'] !== 'JobPosting' || !item.title) continue;
+              const loc =
+                item.jobLocation?.address?.addressLocality ||
+                item.jobLocation?.address?.addressCountry ||
+                (item.jobLocationType === 'TELECOMMUTE' ? 'Remote' : 'Unspecified');
+              const country = item.jobLocation?.address?.addressCountry || (/india/i.test(String(loc)) ? 'India' : 'Worldwide');
+              const applyUrl = item.url || rawUrl;
+              const desc = String(item.description || item.title).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+              results.push({
+                sourceId: hashString(`${rawUrl}:${item.title}:${applyUrl}`),
+                source: 'career_page',
+                title: String(item.title).trim(),
+                company: item.hiringOrganization?.name || parsed.hostname.replace(/^www\./, ''),
+                location: String(loc),
+                country: String(country),
+                workplaceType: item.jobLocationType === 'TELECOMMUTE' || /remote/i.test(String(loc)) ? 'remote' : 'hybrid',
+                employmentType: /intern/i.test(String(item.employmentType || item.title)) ? 'internship' : 'full_time',
+                experienceLevel: this.determineExperienceLevel(String(item.title)),
+                description: desc.slice(0, 2000),
+                requirements: this.extractBulletPoints(desc),
+                skillsRequired: this.extractSkillsHeuristic(`${item.title} ${desc}`),
+                benefits: [],
+                applicationUrl: applyUrl,
+                postingDate: item.datePosted ? new Date(item.datePosted) : undefined,
+              });
+            }
+          } catch {
+            // Skip malformed JSON-LD block
+          }
+        }
+      } catch (err: any) {
+        logger.debug(`Public career page fetch notice for ${rawUrl}: ${err.message}`);
+      }
+    }
+
+    return results;
   }
 
   /**

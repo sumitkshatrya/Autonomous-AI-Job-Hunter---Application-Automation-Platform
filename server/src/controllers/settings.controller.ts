@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import axios from 'axios';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { AutomationSettings } from '../models/AutomationSettings';
 import { EmailAccount } from '../models/EmailAccount';
@@ -8,6 +9,130 @@ import { Job } from '../models/Job';
 import { QueueService } from '../services/QueueService';
 import { config } from '../config';
 import { AutomationSettingsSchema } from '@autoapply/shared';
+
+interface ConnectorDefinition {
+  id: string;
+  name: string;
+  category: string;
+  mode: string;
+  requiresPartnerCredentials?: boolean;
+  manualHandoffOnly?: boolean;
+  publicEndpoint?: string;
+  hasSubmissionKey?: () => boolean;
+}
+
+const CONNECTOR_CATALOG: ConnectorDefinition[] = [
+  {
+    id: 'greenhouse',
+    name: 'Greenhouse Job Board API',
+    category: 'ATS & Official Boards',
+    mode: 'Public API',
+    publicEndpoint: 'https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs',
+    hasSubmissionKey: () => Boolean(process.env.GREENHOUSE_JOB_BOARD_API_KEY),
+  },
+  {
+    id: 'lever',
+    name: 'Lever Postings API',
+    category: 'ATS & Official Boards',
+    mode: 'Public API',
+    publicEndpoint: 'https://api.lever.co/v0/postings/atlassian?mode=json',
+    hasSubmissionKey: () => Boolean(process.env.LEVER_POSTINGS_API_KEY),
+  },
+  {
+    id: 'ashby',
+    name: 'Ashby Public Job Postings',
+    category: 'ATS & Official Boards',
+    mode: 'Public API',
+    publicEndpoint: 'https://api.ashbyhq.com/posting-api/job-board/posthog',
+  },
+  {
+    id: 'workable',
+    name: 'Workable Public Listings',
+    category: 'ATS & Official Boards',
+    mode: 'Public API',
+  },
+  {
+    id: 'remotive',
+    name: 'Remotive Remote API',
+    category: 'Global Remote',
+    mode: 'Public API',
+    publicEndpoint: 'https://remotive.com/api/remote-jobs?limit=1',
+  },
+  {
+    id: 'arbeitnow',
+    name: 'Arbeitnow Tech API',
+    category: 'Global Tech',
+    mode: 'Public API',
+    publicEndpoint: 'https://www.arbeitnow.com/api/job-board-api',
+  },
+  {
+    id: 'jobicy',
+    name: 'Jobicy Remote API',
+    category: 'Global Remote',
+    mode: 'Public API',
+    publicEndpoint: 'https://jobicy.com/api/v2/remote-jobs?count=1',
+  },
+  {
+    id: 'remoteok',
+    name: 'RemoteOK Public API',
+    category: 'Global Remote',
+    mode: 'Public API',
+    publicEndpoint: 'https://remoteok.com/api',
+  },
+  {
+    id: 'weworkremotely',
+    name: 'WeWorkRemotely RSS',
+    category: 'Global Remote',
+    mode: 'Official RSS',
+    publicEndpoint: 'https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss',
+  },
+  {
+    id: 'ycombinator',
+    name: 'HN / YC Hiring Feed',
+    category: 'Startups',
+    mode: 'Algolia API',
+    publicEndpoint: 'https://hn.algolia.com/api/v1/search_by_date?tags=ask_hn&query=Who+is+hiring&hitsPerPage=1',
+  },
+  {
+    id: 'career_page',
+    name: 'Public Company Career Pages',
+    category: 'Direct Employers',
+    mode: 'JSON-LD Public Feed',
+  },
+  {
+    id: 'wellfound',
+    name: 'Wellfound Public Feed',
+    category: 'Startups',
+    mode: 'Public Feed (Best-Effort)',
+  },
+  {
+    id: 'internshala',
+    name: 'Internshala Public Feed',
+    category: 'Internships',
+    mode: 'Public Feed (Best-Effort)',
+  },
+  {
+    id: 'linkedin',
+    name: 'LinkedIn Jobs',
+    category: 'Professional Network',
+    mode: 'Manual Handoff Only',
+    manualHandoffOnly: true,
+  },
+  {
+    id: 'indeed',
+    name: 'Indeed Global',
+    category: 'Aggregator',
+    mode: 'Requires Partner API',
+    requiresPartnerCredentials: true,
+  },
+  {
+    id: 'naukri',
+    name: 'Naukri Enterprise',
+    category: 'India Tech',
+    mode: 'Requires Partner API',
+    requiresPartnerCredentials: true,
+  },
+];
 
 export class SettingsController {
   public static async getSettings(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -48,13 +173,23 @@ export class SettingsController {
   }
 
   public static async getIntegrationsHealth(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const [emailAccounts, whatsappAccount, queueHealth, jobCounts] = await Promise.all([
-      EmailAccount.find({ userId: req.userId }).select('-smtpConfig.auth.passEncrypted -accessTokenEncrypted -refreshTokenEncrypted'),
+    const [emailAccounts, whatsappAccount, queueHealth, jobCounts, connectorConfigs] = await Promise.all([
+      EmailAccount.find({ userId: req.userId }).select(
+        '-smtpConfig.auth.passEncrypted -accessTokenEncrypted -refreshTokenEncrypted'
+      ),
       WhatsAppAccount.findOne({ userId: req.userId }).select('-accessTokenEncrypted'),
       QueueService.getInstance().getBackendHealth(),
       Job.aggregate([
-        { $group: { _id: '$source', total: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$isExpired', false] }, 1, 0] } }, lastDiscovered: { $max: '$discoveredAt' } } },
+        {
+          $group: {
+            _id: '$source',
+            total: { $sum: 1 },
+            active: { $sum: { $cond: [{ $eq: ['$isExpired', false] }, 1, 0] } },
+            lastDiscovered: { $max: '$discoveredAt' },
+          },
+        },
       ]),
+      ConnectorConfiguration.find().lean(),
     ]);
 
     const sourceMap = new Map<string, { total: number; active: number; lastDiscovered?: Date }>();
@@ -62,36 +197,77 @@ export class SettingsController {
       sourceMap.set(row._id, { total: row.total, active: row.active, lastDiscovered: row.lastDiscovered });
     }
 
+    const configMap = new Map<string, any>();
+    for (const cfg of connectorConfigs) {
+      configMap.set(cfg.source, cfg);
+    }
+
     const gmailAccount = emailAccounts.find((a) => a.provider === 'gmail' && a.isActive && a.isVerified);
     const smtpAccount = emailAccounts.find((a) => a.provider === 'smtp' && a.isActive && a.isVerified);
+    const envSmtpConfigured = Boolean(config.email.smtpUser && config.email.smtpPass);
+    const envWhatsappConfigured = Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId);
     const aiConfigured =
       (config.ai.provider === 'gemini' && Boolean(config.ai.geminiApiKey)) ||
       (config.ai.provider === 'openai' && Boolean(config.openai.apiKey));
 
-    const connectors = [
-      { id: 'greenhouse', name: 'Greenhouse Job Board API', category: 'ATS & Official Boards', mode: 'Public API', configured: true },
-      { id: 'lever', name: 'Lever Postings API', category: 'ATS & Official Boards', mode: 'Public API', configured: true },
-      { id: 'ashby', name: 'Ashby Public Job Postings', category: 'ATS & Official Boards', mode: 'Public API', configured: true },
-      { id: 'workable', name: 'Workable Public Listings', category: 'ATS & Official Boards', mode: 'Public API', configured: true },
-      { id: 'remotive', name: 'Remotive Remote API', category: 'Global Remote', mode: 'Public API', configured: true },
-      { id: 'arbeitnow', name: 'Arbeitnow Tech API', category: 'Global Tech', mode: 'Public API', configured: true },
-      { id: 'jobicy', name: 'Jobicy Remote API', category: 'Global Remote', mode: 'Public API', configured: true },
-      { id: 'remoteok', name: 'RemoteOK Public API', category: 'Global Remote', mode: 'Public API', configured: true },
-      { id: 'weworkremotely', name: 'WeWorkRemotely RSS', category: 'Global Remote', mode: 'Official RSS', configured: true },
-      { id: 'ycombinator', name: 'HN / YC Hiring Feed', category: 'Startups', mode: 'Algolia API', configured: true },
-      { id: 'wellfound', name: 'Wellfound Public Feed', category: 'Startups', mode: 'Public Feed', configured: true },
-      { id: 'internshala', name: 'Internshala Public Feed', category: 'Internships', mode: 'Public Feed', configured: true },
-      { id: 'linkedin', name: 'LinkedIn Jobs', category: 'Professional Network', mode: 'Manual Handoff Only', configured: false },
-      { id: 'indeed', name: 'Indeed Global', category: 'Aggregator', mode: 'Requires Partner API', configured: false },
-      { id: 'naukri', name: 'Naukri Enterprise', category: 'India Tech', mode: 'Requires Partner API', configured: false },
-    ].map((c) => {
-      const stats = sourceMap.get(c.id);
+    const connectors = CONNECTOR_CATALOG.map((def) => {
+      const stats = sourceMap.get(def.id);
+      const cfg = configMap.get(def.id);
+      const hasApiKey = Boolean(cfg?.apiKeyEncrypted || def.hasSubmissionKey?.());
+      const hasCareerUrls =
+        def.id === 'career_page'
+          ? Array.isArray(cfg?.settings?.careerUrls) && cfg.settings.careerUrls.length > 0
+          : true;
+
+      let configured = false;
+      let status = 'requires_credentials';
+
+      if (def.requiresPartnerCredentials) {
+        configured = Boolean(cfg?.apiKeyEncrypted && cfg?.isEnabled);
+        status = configured
+          ? cfg?.lastSyncStatus === 'failed'
+            ? 'error'
+            : stats && stats.total > 0
+            ? 'connected'
+            : 'ready'
+          : 'requires_credentials';
+      } else if (def.manualHandoffOnly) {
+        configured = false;
+        status = 'manual_handoff_only';
+      } else if (cfg?.isEnabled === false) {
+        configured = false;
+        status = 'disabled';
+      } else {
+        configured = hasCareerUrls;
+        if (!configured) {
+          status = 'unconfigured';
+        } else if (cfg?.lastSyncStatus === 'failed') {
+          status = 'error';
+        } else if (cfg?.lastSyncStatus === 'partial' && (!stats || stats.total === 0)) {
+          status = 'degraded';
+        } else if (stats && stats.total > 0 && cfg?.lastSyncStatus === 'success') {
+          status = 'connected';
+        } else if (stats && stats.total > 0) {
+          status = 'connected';
+        } else {
+          status = 'unverified';
+        }
+      }
+
       return {
-        ...c,
+        id: def.id,
+        name: def.name,
+        category: def.category,
+        mode: def.mode,
+        configured,
+        isEnabled: cfg ? cfg.isEnabled : !def.requiresPartnerCredentials && !def.manualHandoffOnly,
+        apiSubmissionConfigured: hasApiKey,
         activeJobs: stats?.active || 0,
         totalJobs: stats?.total || 0,
-        lastSyncAt: stats?.lastDiscovered || null,
-        status: c.configured ? (stats && stats.total > 0 ? 'connected' : 'ready') : 'requires_credentials',
+        lastSyncAt: cfg?.lastSyncAt || stats?.lastDiscovered || null,
+        lastSyncStatus: cfg?.lastSyncStatus || 'idle',
+        errorMessage: cfg?.errorMessage || null,
+        status,
       };
     });
 
@@ -105,12 +281,13 @@ export class SettingsController {
           lastSyncedAt: gmailAccount?.lastSyncedAt || null,
         },
         smtp: {
-          configured: Boolean(config.email.smtpUser && config.email.smtpPass) || Boolean(smtpAccount),
-          connected: Boolean(smtpAccount) || Boolean(config.email.smtpUser && config.email.smtpPass),
-          email: smtpAccount?.emailAddress || (config.email.smtpUser || null),
+          configured: envSmtpConfigured || Boolean(smtpAccount),
+          connected: Boolean(smtpAccount?.isVerified),
+          envConfiguredOnly: envSmtpConfigured && !smtpAccount,
+          email: smtpAccount?.emailAddress || (envSmtpConfigured ? config.email.smtpUser : null),
         },
         whatsapp: {
-          configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId) || Boolean(whatsappAccount?.isVerified),
+          configured: envWhatsappConfigured || Boolean(whatsappAccount),
           connected: Boolean(whatsappAccount?.isVerified && whatsappAccount?.isActive),
           phoneNumberId: whatsappAccount?.phoneNumberId || null,
           businessPhoneNumber: whatsappAccount?.businessPhoneNumber || null,
@@ -119,10 +296,70 @@ export class SettingsController {
           provider: config.ai.provider,
           model: config.ai.provider === 'gemini' ? config.ai.geminiModel : config.openai.model,
           connected: aiConfigured,
+          fallbackConfigured: Boolean(config.openai.apiKey && config.ai.geminiApiKey),
         },
         queueBackend: queueHealth,
       },
       connectors,
     });
+  }
+
+  public static async checkConnectorsHealth(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const requestedId = typeof req.body?.connectorId === 'string' ? req.body.connectorId : undefined;
+    const targets = CONNECTOR_CATALOG.filter(
+      (c) => c.publicEndpoint && (!requestedId || c.id === requestedId)
+    );
+
+    const results: Array<{ id: string; reachable: boolean; httpStatus?: number; error?: string }> = [];
+
+    await Promise.all(
+      targets.map(async (conn) => {
+        try {
+          const response = await axios.get(conn.publicEndpoint!, {
+            timeout: 8000,
+            validateStatus: () => true,
+            headers: { 'User-Agent': 'AutoApplyAI-HealthCheck/2.0' },
+          });
+          const reachable = response.status >= 200 && response.status < 400;
+          await ConnectorConfiguration.findOneAndUpdate(
+            { source: conn.id },
+            {
+              $setOnInsert: {
+                source: conn.id,
+                displayName: conn.name,
+                isEnabled: true,
+              },
+              $set: {
+                lastSyncAt: new Date(),
+                lastSyncStatus: reachable ? 'success' : 'failed',
+                errorMessage: reachable ? undefined : `HTTP ${response.status}`,
+              },
+            },
+            { upsert: true }
+          );
+          results.push({ id: conn.id, reachable, httpStatus: response.status });
+        } catch (err: any) {
+          await ConnectorConfiguration.findOneAndUpdate(
+            { source: conn.id },
+            {
+              $setOnInsert: {
+                source: conn.id,
+                displayName: conn.name,
+                isEnabled: true,
+              },
+              $set: {
+                lastSyncAt: new Date(),
+                lastSyncStatus: 'failed',
+                errorMessage: err.message,
+              },
+            },
+            { upsert: true }
+          );
+          results.push({ id: conn.id, reachable: false, error: err.message });
+        }
+      })
+    );
+
+    res.json({ success: true, checked: results.length, results });
   }
 }
