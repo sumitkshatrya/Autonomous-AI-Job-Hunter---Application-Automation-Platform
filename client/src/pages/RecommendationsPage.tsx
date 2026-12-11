@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check, X, Send, RefreshCw, SlidersHorizontal, Eye } from 'lucide-react';
 import { ScoreBadge } from '../components/ScoreBadge';
+import { ApplicationReviewModal } from '../components/ApplicationReviewModal';
 import { api } from '../lib/api';
 
 export const RecommendationsPage: React.FC = () => {
@@ -10,6 +11,7 @@ export const RecommendationsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [isMatching, setIsMatching] = useState(false);
   const [submittingMatchId, setSubmittingMatchId] = useState<string | null>(null);
+  const [reviewContext, setReviewContext] = useState<{ application: any; job: any } | null>(null);
   const [minScore, setMinScore] = useState<number>(50);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -43,24 +45,21 @@ export const RecommendationsPage: React.FC = () => {
     }
   };
 
-  const handleApply = async (match: any) => {
+  const handlePrepareReview = async (match: any) => {
     setSubmittingMatchId(match._id);
     setNotice(null);
     try {
       const genRes = await api.post('/applications/generate', {
         jobId: match.jobId._id,
-        submissionMethod: match.jobId.applicationMethod || 'playwright_browser',
+        submissionMethod:
+          match.jobId.applicationMethod && match.jobId.applicationMethod !== 'external_redirect'
+            ? match.jobId.applicationMethod
+            : 'playwright_browser',
       });
-      const appId = genRes.data.application._id;
-      const subRes = await api.post(`/applications/${appId}/submit`);
-      const app = subRes.data.application;
-      setNotice(
-        app.status === 'applied'
-          ? `Confirmed application to ${match.jobId.company} (${app.submissionResult?.confirmationId}).`
-          : app.status === 'manual_handoff'
-          ? `Manual handoff needed for ${match.jobId.company}: ${app.handoffReason}`
-          : `Application status: ${app.status}`
-      );
+      setReviewContext({
+        application: genRes.data.application,
+        job: match.jobId,
+      });
     } catch (err: any) {
       setNotice(err.response?.data?.message || err.message);
     } finally {
@@ -177,12 +176,12 @@ export const RecommendationsPage: React.FC = () => {
                     <Eye className="w-3.5 h-3.5" />
                   </button>
                   <button
-                    onClick={() => handleApply(match)}
+                    onClick={() => handlePrepareReview(match)}
                     disabled={submittingMatchId === match._id || !match.eligibility}
                     className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>{submittingMatchId === match._id ? 'Submitting...' : 'Apply'}</span>
+                    <span>{submittingMatchId === match._id ? 'Preparing...' : 'Review & Apply'}</span>
                   </button>
                   <button
                     onClick={() => match.jobId?._id && handleDismiss(match.jobId._id)}
@@ -272,6 +271,18 @@ export const RecommendationsPage: React.FC = () => {
             </div>
           ))}
         </div>
+      )}
+
+      {reviewContext && (
+        <ApplicationReviewModal
+          application={reviewContext.application}
+          job={reviewContext.job}
+          onClose={() => setReviewContext(null)}
+          onSubmitted={(_app, msg) => setNotice(msg)}
+          onSavedDraft={() =>
+            setNotice(`Draft saved for ${reviewContext.job.company}. Inspect or submit from Application Tracker.`)
+          }
+        />
       )}
     </div>
   );

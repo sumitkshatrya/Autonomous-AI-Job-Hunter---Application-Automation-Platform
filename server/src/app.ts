@@ -7,6 +7,7 @@ import fs from 'fs';
 import { config } from './config';
 import { apiRateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
+import { sanitizeMiddleware } from './middleware/sanitize';
 import routes from './routes';
 
 export const createApp = (): Application => {
@@ -60,9 +61,10 @@ export const createApp = (): Application => {
     })
   );
 
-  // Request Parsers
+  // Request Parsers & NoSQL / Prototype Sanitization
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+  app.use(sanitizeMiddleware);
 
   // General Rate Limiter
   app.use('/api', apiRateLimiter);

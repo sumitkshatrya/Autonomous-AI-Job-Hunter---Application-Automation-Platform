@@ -8,6 +8,15 @@ import {
   IProfileCompleteness,
 } from '@autoapply/shared';
 
+export interface ICertification {
+  name: string;
+  issuer?: string;
+  issueDate?: string;
+  expiryDate?: string;
+  credentialId?: string;
+  credentialUrl?: string;
+}
+
 export interface ICandidateProfileDocument extends Document {
   userId: Schema.Types.ObjectId;
   organizationId?: Schema.Types.ObjectId;
@@ -17,11 +26,13 @@ export interface ICandidateProfileDocument extends Document {
   country: string;
   currentLocation: string;
   headline: string;
+  careerGoals?: string;
   yearsOfExperience: number;
   skills: ISkill[];
   education: IEducation[];
   workHistory: IWorkExperience[];
   projects: IProject[];
+  certifications?: ICertification[];
   preferences: ICandidatePreferences;
   completeness: IProfileCompleteness;
   isVerified: boolean;
@@ -99,6 +110,18 @@ const CandidatePreferencesSchema = new Schema<ICandidatePreferences>(
   { _id: false }
 );
 
+const CertificationSchema = new Schema<ICertification>(
+  {
+    name: { type: String, required: true },
+    issuer: { type: String },
+    issueDate: { type: String },
+    expiryDate: { type: String },
+    credentialId: { type: String },
+    credentialUrl: { type: String },
+  },
+  { _id: true }
+);
+
 const CandidateProfileSchema = new Schema<ICandidateProfileDocument>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
@@ -109,11 +132,13 @@ const CandidateProfileSchema = new Schema<ICandidateProfileDocument>(
     country: { type: String, required: true },
     currentLocation: { type: String, required: true },
     headline: { type: String, required: true },
+    careerGoals: { type: String },
     yearsOfExperience: { type: Number, required: true, default: 0 },
     skills: [SkillSchema],
     education: [EducationSchema],
     workHistory: [WorkExperienceSchema],
     projects: [ProjectSchema],
+    certifications: [CertificationSchema],
     preferences: { type: CandidatePreferencesSchema, required: true },
     completeness: {
       score: { type: Number, default: 0 },

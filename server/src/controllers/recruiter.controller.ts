@@ -59,13 +59,28 @@ export class RecruiterController {
   }
 
   public static async optOutWebhook(req: Request, res: Response): Promise<void> {
-    const { email } = req.body;
-    if (!email) {
-      res.status(400).json({ success: false, message: 'Email required' });
+    const { email, token } = req.body;
+    if (token && typeof token === 'string') {
+      try {
+        const verified = recruiterService.verifyOptOutToken(token);
+        await recruiterService.handleOptOut(verified.email, verified.userId);
+        res.json({
+          success: true,
+          message: `Email ${verified.email} has been unsubscribed from recruiter outreach.`,
+        });
+        return;
+      } catch {
+        res.status(400).json({ success: false, message: 'Invalid or expired opt-out token' });
+        return;
+      }
+    }
+
+    if (!email || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      res.status(400).json({ success: false, message: 'Valid email or signed opt-out token required' });
       return;
     }
 
-    await recruiterService.handleOptOut(email);
-    res.json({ success: true, message: `Email ${email} has been unsubscribed from all recruiter outreach.` });
+    await recruiterService.handleOptOut(email.trim());
+    res.json({ success: true, message: `Email ${email.trim()} has been unsubscribed from all recruiter outreach.` });
   }
 }

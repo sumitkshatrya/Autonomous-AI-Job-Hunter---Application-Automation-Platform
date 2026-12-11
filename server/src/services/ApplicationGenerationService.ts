@@ -24,7 +24,8 @@ export class ApplicationGenerationService {
   public async generateApplicationPackage(
     profile: ICandidateProfileDocument,
     job: IJobDocument,
-    submissionMethod: SubmissionMethod = 'playwright_browser'
+    submissionMethod: SubmissionMethod = 'playwright_browser',
+    options: { approved?: boolean } = {}
   ): Promise<IApplicationDocument> {
     const idempotencyKey = `${profile.userId.toString()}:${job._id.toString()}`;
     const existing = await Application.findOne({ userId: profile.userId, jobId: job._id });
@@ -56,6 +57,8 @@ export class ApplicationGenerationService {
     // 3. Generate Truthful Answers to Standard Screening Questions
     const answers = await this.generateTruthfulAnswers(profile, job);
 
+    const isApproved = Boolean(options.approved);
+
     // 4. Save Application
     const application = await Application.findOneAndUpdate(
       { userId: profile.userId, jobId: job._id },
@@ -70,13 +73,17 @@ export class ApplicationGenerationService {
         answers,
         status: 'ready',
         submissionMethod,
+        approvedByUser: isApproved,
+        approvedAt: isApproved ? new Date() : undefined,
         isFactuallyVerified: true,
         executionLogs: [
           {
             timestamp: new Date().toISOString(),
             level: 'info',
             step: 'package_generation',
-            message: 'Tailored resume, cover letter, and verified screening answers prepared.',
+            message: isApproved
+              ? 'Tailored resume, cover letter, and verified screening answers prepared (pre-authorized).'
+              : 'Tailored resume, cover letter, and verified screening answers prepared for user review.',
           },
         ],
         timeline: [
@@ -88,7 +95,9 @@ export class ApplicationGenerationService {
           {
             status: 'ready',
             changedAt: new Date(),
-            notes: 'Factual verification passed. Ready for submission.',
+            notes: isApproved
+              ? 'Factual verification passed. Pre-authorized for submission.'
+              : 'Factual verification passed. Ready for user review and approval.',
           },
         ],
       },
@@ -105,7 +114,7 @@ export class ApplicationGenerationService {
       resumeSnapshot: baseResume ? baseResume.toObject() : {},
       coverLetterSnapshot: coverLetter,
       answersSnapshot: answers.map((a) => ({ question: a.question, answer: a.answer })),
-      consentGiven: true,
+      consentGiven: isApproved,
       consentTimestamp: new Date(),
     });
 

@@ -29,8 +29,8 @@ const UserSchema = new Schema<IUserDocument>(
     },
     subscriptionTier: {
       type: String,
-      enum: ['starter', 'pro', 'enterprise', 'custom'],
-      default: 'starter',
+      enum: ['free', 'starter', 'pro', 'premium', 'enterprise', 'custom'],
+      default: 'free',
       index: true,
     },
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },

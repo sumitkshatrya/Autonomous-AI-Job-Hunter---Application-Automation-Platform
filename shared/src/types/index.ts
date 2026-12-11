@@ -1,6 +1,6 @@
 export type UserRole = 'individual' | 'saas_customer' | 'admin' | 'organization_member';
 
-export type SubscriptionTier = 'starter' | 'pro' | 'enterprise' | 'custom';
+export type SubscriptionTier = 'free' | 'starter' | 'pro' | 'premium' | 'enterprise' | 'custom';
 
 export type WorkplaceType = 'remote' | 'hybrid' | 'onsite' | 'any';
 
@@ -138,6 +138,15 @@ export interface INormalizedJob {
   salaryMin?: number;
   salaryMax?: number;
   salaryCurrency?: string;
+  salaryAnnualInrMin?: number;
+  salaryAnnualInrMax?: number;
+  salaryLpaMin?: number;
+  salaryLpaMax?: number;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  isFresherFriendly?: boolean;
+  employerVerified?: boolean;
+  companyId?: string;
   description: string;
   requirements: string[];
   skillsRequired: string[];
@@ -173,6 +182,9 @@ export interface IMatchBreakdown {
   locationScore: number;    // 0-10 by default
   seniorityScore: number;   // 0-10 by default
   keywordsScore: number;    // 0-5 by default
+  workModeCompatible?: boolean;
+  employmentTypeCompatible?: boolean;
+  salaryCompatible?: boolean;
 }
 
 export interface IScoringWeights {

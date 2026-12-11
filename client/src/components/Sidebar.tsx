@@ -19,6 +19,8 @@ import {
   ShieldAlert,
   Zap,
   X,
+  TrendingUp,
+  Bot,
 } from 'lucide-react';
 import { useAuthStore } from '../store/useAuthStore';
 import { api } from '../lib/api';
@@ -35,23 +37,25 @@ interface NavItem {
 const navItems: NavItem[] = [
   { label: 'Overview', path: '/', icon: LayoutDashboard, group: 'core' },
   { label: 'Discover Jobs', path: '/jobs', icon: Search, group: 'core' },
-  { label: 'AI Recommendations', path: '/recommendations', icon: Sparkles, group: 'core' },
-  { label: 'Application Tracker', path: '/applications', icon: Send, group: 'core' },
-  { label: 'Interview Tracker', path: '/interviews', icon: CalendarCheck, group: 'core' },
+  { label: 'AI Matchmaker', path: '/recommendations', icon: Sparkles, group: 'core' },
+  { label: 'Applications', path: '/applications', icon: Send, group: 'core' },
+  { label: 'Interview Studio', path: '/interviews', icon: CalendarCheck, group: 'core' },
 
-  { label: 'Resume Intelligence', path: '/resume', icon: FileText, group: 'assets' },
+  { label: 'Resume Studio', path: '/resume', icon: FileText, group: 'assets' },
   { label: 'Resume Builder', path: '/resume-builder', icon: FileEdit, group: 'assets' },
-  { label: 'Analytics', path: '/analytics', icon: BarChart3, group: 'assets' },
+  { label: 'Career Growth', path: '/career-growth', icon: TrendingUp, group: 'assets' },
+  { label: 'Career Analytics', path: '/analytics', icon: BarChart3, group: 'assets' },
 
   { label: 'Email Center', path: '/email', icon: Mail, group: 'comms' },
-  { label: 'WhatsApp Center', path: '/whatsapp', icon: MessageSquare, group: 'comms' },
-  { label: 'Recruiter Outreach', path: '/outreach', icon: Users, group: 'comms' },
+  { label: 'WhatsApp Alerts', path: '/whatsapp', icon: MessageSquare, group: 'comms' },
+  { label: 'Recruiter Hub', path: '/outreach', icon: Users, group: 'comms' },
 
-  { label: 'Automation Control', path: '/settings', icon: Sliders, group: 'system' },
+  { label: 'AI Career Agents', path: '/agents', icon: Bot, group: 'system' },
+  { label: 'Autopilot Rules', path: '/settings', icon: Sliders, group: 'system' },
   { label: 'Integrations', path: '/integrations', icon: Cpu, group: 'system' },
   { label: 'Billing & Quotas', path: '/billing', icon: CreditCard, group: 'system' },
-  { label: 'Profile & Facts', path: '/profile', icon: UserCheck, group: 'system' },
-  { label: 'Admin Dashboard', path: '/admin', icon: ShieldAlert, adminOnly: true, group: 'system' },
+  { label: 'Career Twin', path: '/profile', icon: UserCheck, group: 'system' },
+  { label: 'Admin Console', path: '/admin', icon: ShieldAlert, adminOnly: true, group: 'system' },
 ];
 
 const groupLabels: Record<NavItem['group'], string> = {

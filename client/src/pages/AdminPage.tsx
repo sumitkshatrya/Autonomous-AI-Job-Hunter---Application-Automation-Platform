@@ -169,7 +169,7 @@ export const AdminPage: React.FC = () => {
             <tbody className="divide-y divide-slate-800/60">
               {users.map((u) => (
                 <tr key={u._id} className="text-slate-300">
-                  <td className="py-2.5 pr-4 font-semibold text-adaptive text-white">{u.name}</td>
+                  <td className="py-2.5 pr-4 font-semibold text-adaptive text-white">{u.fullName || u.name || 'User'}</td>
                   <td className="py-2.5 pr-4 font-mono">{u.email}</td>
                   <td className="py-2.5 pr-4 uppercase text-[10px]">{u.role}</td>
                   <td className="py-2.5 pr-4 uppercase text-[10px]">{u.subscriptionTier || 'starter'}</td>

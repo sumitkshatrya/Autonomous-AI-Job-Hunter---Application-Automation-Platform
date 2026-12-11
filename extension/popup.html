@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AutoApply AI Copilot</title>
+    <style>
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #0b1220;
+        color: #e2e8f0;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0 0 8px;
+        color: #60a5fa;
+      }
+      .card {
+        background: #111a2e;
+        border: 1px solid #1e293b;
+        border-radius: 10px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      label {
+        display: block;
+        font-size: 11px;
+        color: #94a3b8;
+        margin-bottom: 4px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 8px;
+        margin-bottom: 8px;
+        border-radius: 6px;
+        border: 1px solid #334155;
+        background: #0f172a;
+        color: #f8fafc;
+        font-size: 12px;
+      }
+      button {
+        width: 100%;
+        padding: 8px 10px;
+        border: 0;
+        border-radius: 7px;
+        background: #2563eb;
+        color: #fff;
+        font-weight: 600;
+        font-size: 12px;
+        cursor: pointer;
+        margin-top: 4px;
+      }
+      button.secondary {
+        background: #1e293b;
+        color: #cbd5e1;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .status {
+        font-size: 11px;
+        color: #93c5fd;
+        margin-top: 6px;
+        word-break: break-word;
+      }
+      .small {
+        font-size: 11px;
+        color: #94a3b8;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>AutoApply AI — ATS Copilot (MV3)</h1>
+
+    <div id="auth-box" class="card">
+      <label>API Base URL</label>
+      <input id="apiBase" type="text" value="http://localhost:5000/api" />
+      <label>Account Email</label>
+      <input id="email" type="email" placeholder="you@example.com" />
+      <label>Password</label>
+      <input id="password" type="password" placeholder="••••••••" />
+      <button id="loginBtn">Sign In to AutoApply AI</button>
+    </div>
+
+    <div id="workspace-box" class="card" style="display: none">
+      <div class="small" id="userBadge">Signed in</div>
+      <div class="small" id="atsStatus" style="margin: 6px 0">Inspecting active tab...</div>
+      <button id="autofillBtn">Autofill &amp; Preview Form</button>
+      <button id="syncBtn" class="secondary">Sync Submitted Application</button>
+      <button id="logoutBtn" class="secondary">Sign Out</button>
+    </div>
+
+    <div id="statusMsg" class="status"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

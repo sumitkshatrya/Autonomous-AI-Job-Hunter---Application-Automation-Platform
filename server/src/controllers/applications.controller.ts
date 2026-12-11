@@ -1,14 +1,58 @@
 import { Response } from 'express';
+import mongoose from 'mongoose';
+import { z } from 'zod';
 import { AuthenticatedRequest } from '../middleware/auth';
 import { Application } from '../models/Application';
+import { ApprovedSnapshot } from '../models/ApprovedSnapshot';
 import { Job } from '../models/Job';
 import { CandidateProfile } from '../models/CandidateProfile';
+import { CareerMemory } from '../models/CareerMemory';
+import { ResumeVersion } from '../models/ResumeVersion';
 import { ApplicationGenerationService } from '../services/ApplicationGenerationService';
 import { ApplicationSubmissionService } from '../services/ApplicationSubmissionService';
-import { ApplicationStatus } from '@autoapply/shared';
+import { hashString } from '../utils/crypto';
+import { logAuditEvent } from '../middleware/audit';
+import { APPLICATION_STATUSES, ApplicationStatus } from '@autoapply/shared';
 
 const generationService = new ApplicationGenerationService();
 const submissionService = new ApplicationSubmissionService();
+
+const GenerateApplicationBodySchema = z.object({
+  jobId: z.string().refine((val) => mongoose.Types.ObjectId.isValid(val), 'Invalid jobId'),
+  submissionMethod: z
+    .enum([
+      'greenhouse_api',
+      'lever_api',
+      'ashby_api',
+      'workable_api',
+      'ats_official',
+      'playwright_browser',
+      'browser_automation',
+      'manual_handoff',
+    ])
+    .optional(),
+});
+
+const UpdatePackageSchema = z.object({
+  coverLetter: z.string().min(10, 'Cover letter must not be empty').optional(),
+  answers: z
+    .array(
+      z.object({
+        question: z.string().min(1),
+        answer: z.string(),
+        fieldType: z.enum(['text', 'textarea', 'select', 'radio', 'checkbox', 'file']).default('text'),
+        confidence: z.number().min(0).max(100).default(100),
+        sourceField: z.string().optional(),
+      })
+    )
+    .optional(),
+  approved: z.boolean().optional(),
+});
+
+const UpdateStatusSchema = z.object({
+  status: z.enum(APPLICATION_STATUSES),
+  notes: z.string().max(1000).optional(),
+});
 
 export class ApplicationsController {
   public static async listApplications(req: AuthenticatedRequest, res: Response): Promise<void> {
@@ -28,6 +72,11 @@ export class ApplicationsController {
   }
 
   public static async getApplicationById(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
     const application = await Application.findOne({
       _id: req.params.id,
       userId: req.userId,
@@ -44,11 +93,15 @@ export class ApplicationsController {
   }
 
   public static async generateApplication(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const { jobId, submissionMethod } = req.body;
+    const { jobId, submissionMethod } = GenerateApplicationBodySchema.parse(req.body);
 
     const job = await Job.findById(jobId);
     if (!job) {
       res.status(404).json({ success: false, message: 'Job posting not found' });
+      return;
+    }
+    if (job.isExpired) {
+      res.status(400).json({ success: false, message: 'Cannot prepare an application for an expired job listing' });
       return;
     }
 
@@ -61,17 +114,91 @@ export class ApplicationsController {
     const app = await generationService.generateApplicationPackage(
       profile,
       job,
-      submissionMethod || 'greenhouse_api'
+      submissionMethod || (job.applicationMethod === 'external_redirect' ? 'playwright_browser' : job.applicationMethod) || 'playwright_browser',
+      { approved: false }
     );
+
+    const populated = await Application.findById(app._id)
+      .populate('jobId')
+      .populate('tailoredResumeId');
 
     res.json({
       success: true,
-      message: 'Tailored application package synthesized successfully',
-      application: app,
+      message: 'Tailored application package prepared for your review and approval',
+      application: populated || app,
+    });
+  }
+
+  public static async updateApplicationPackage(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
+    const validated = UpdatePackageSchema.parse(req.body);
+    const application = await Application.findOne({
+      _id: req.params.id,
+      userId: req.userId,
+    });
+
+    if (!application) {
+      res.status(404).json({ success: false, message: 'Application not found' });
+      return;
+    }
+
+    if (['applied', 'under_review', 'interview', 'offer'].includes(application.status)) {
+      res.status(400).json({ success: false, message: 'Cannot modify an already submitted application' });
+      return;
+    }
+
+    if (validated.coverLetter !== undefined) {
+      application.coverLetter = validated.coverLetter;
+    }
+    if (validated.answers !== undefined) {
+      application.answers = validated.answers;
+    }
+    if (validated.approved) {
+      application.approvedByUser = true;
+      application.approvedAt = new Date();
+      application.timeline.push({
+        status: application.status,
+        changedAt: new Date(),
+        notes: 'Candidate reviewed and approved application package for submission.',
+      });
+
+      await ApprovedSnapshot.findOneAndUpdate(
+        { userId: req.userId, applicationId: application._id },
+        {
+          $set: {
+            coverLetterSnapshot: application.coverLetter,
+            answersSnapshot: application.answers.map((a) => ({ question: a.question, answer: a.answer })),
+            consentGiven: true,
+            consentTimestamp: new Date(),
+            ipAddress: req.ip,
+            userAgent: req.headers['user-agent'],
+          },
+        }
+      );
+    }
+
+    await application.save();
+    const populated = await Application.findById(application._id)
+      .populate('jobId')
+      .populate('tailoredResumeId');
+
+    res.json({
+      success: true,
+      message: validated.approved ? 'Application package approved' : 'Application draft updated',
+      application: populated || application,
     });
   }
 
   public static async submitApplication(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
     const application = await Application.findOne({
       _id: req.params.id,
       userId: req.userId,
@@ -83,21 +210,71 @@ export class ApplicationsController {
     }
 
     const dryRun = Boolean(req.body?.dryRun);
-    const submitted = await submissionService.submitApplication(application._id.toString(), { dryRun });
+    const approvedInRequest = Boolean(req.body?.approved);
+    const forceRetry = Boolean(req.body?.forceRetry);
+    const idempotencyKey =
+      (req.headers['x-idempotency-key'] as string) ||
+      (typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined);
+
+    if (!dryRun && !application.approvedByUser && !approvedInRequest) {
+      res.status(400).json({
+        success: false,
+        message: 'Explicit user review and approval is required before submitting this application.',
+      });
+      return;
+    }
+
+    if (approvedInRequest && !application.approvedByUser) {
+      application.approvedByUser = true;
+      application.approvedAt = new Date();
+      await application.save();
+      await ApprovedSnapshot.findOneAndUpdate(
+        { userId: req.userId, applicationId: application._id },
+        {
+          $set: {
+            consentGiven: true,
+            consentTimestamp: new Date(),
+            ipAddress: req.ip,
+            userAgent: req.headers['user-agent'],
+          },
+        }
+      );
+    }
+
+    const submitted = await submissionService.submitApplication(application._id.toString(), {
+      dryRun,
+      forceRetry,
+      idempotencyKey,
+    });
+
+    await logAuditEvent(
+      req,
+      dryRun ? 'APPLICATION_DRY_RUN' : 'APPLICATION_SUBMIT',
+      'Application',
+      application._id.toString(),
+      { status: submitted.status, confirmationId: submitted.submissionResult?.confirmationId },
+      submitted.status === 'failed' ? 'failure' : 'success'
+    );
 
     res.json({
       success: true,
-      message:
-        submitted.status === 'applied'
-          ? 'Application submitted and confirmed!'
-          : submitted.status === 'manual_handoff'
-          ? `Manual handoff required: ${submitted.handoffReason || 'Platform security control detected.'}`
-          : `Submission ended with status: ${submitted.status}`,
+      message: dryRun
+        ? 'Dry-run form validation completed without submitting.'
+        : submitted.status === 'applied'
+        ? 'Application submitted and confirmed!'
+        : submitted.status === 'manual_handoff'
+        ? `Manual handoff required: ${submitted.handoffReason || 'Platform security control detected.'}`
+        : `Submission ended with status: ${submitted.status}`,
       application: submitted,
     });
   }
 
   public static async completeManualHandoff(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
     const { confirmationId, notes } = req.body;
     const application = await Application.findOne({
       _id: req.params.id,
@@ -118,6 +295,8 @@ export class ApplicationsController {
     }
 
     application.status = 'applied';
+    application.approvedByUser = true;
+    application.approvedAt = application.approvedAt || new Date();
     application.failureReason = undefined;
     application.handoffReason = undefined;
     application.submissionResult = {
@@ -126,6 +305,8 @@ export class ApplicationsController {
       submittedAt: new Date(),
       details: notes || 'Manually submitted by candidate via handoff workflow.',
       verified: true,
+      uncertainOutcome: false,
+      evidenceType: 'manual_receipt',
     };
     application.timeline.push({
       status: 'applied',
@@ -135,6 +316,10 @@ export class ApplicationsController {
 
     await application.save();
 
+    await logAuditEvent(req, 'APPLICATION_MANUAL_HANDOFF_COMPLETE', 'Application', application._id.toString(), {
+      confirmationId: confirmationId.trim(),
+    });
+
     res.json({
       success: true,
       message: 'Manual handoff recorded and application marked as applied.',
@@ -143,7 +328,12 @@ export class ApplicationsController {
   }
 
   public static async updateStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
-    const { status, notes } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
+    const { status, notes } = UpdateStatusSchema.parse(req.body);
 
     const application = await Application.findOne({
       _id: req.params.id,
@@ -165,5 +355,174 @@ export class ApplicationsController {
     await application.save();
 
     res.json({ success: true, message: 'Status updated', application });
+  }
+
+  public static async getHandoffQueue(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const queue = await Application.find({
+      userId: req.userId,
+      $or: [
+        { status: 'manual_handoff' },
+        { 'submissionResult.uncertainOutcome': true },
+      ],
+    })
+      .populate('jobId', 'title company location applicationUrl source isExpired')
+      .sort({ updatedAt: -1 })
+      .limit(50);
+
+    res.json({ success: true, count: queue.length, queue });
+  }
+
+  public static async checkEligibilityAndPreview(req: AuthenticatedRequest, res: Response): Promise<void> {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      res.status(400).json({ success: false, message: 'Invalid application ID' });
+      return;
+    }
+
+    const application = await Application.findOne({ _id: req.params.id, userId: req.userId });
+    if (!application) {
+      res.status(404).json({ success: false, message: 'Application not found' });
+      return;
+    }
+
+    const [profile, job, snapshot] = await Promise.all([
+      CandidateProfile.findOne({ userId: req.userId }),
+      Job.findById(application.jobId),
+      ApprovedSnapshot.findOne({ applicationId: application._id, userId: req.userId }).sort({ createdAt: -1 }),
+    ]);
+
+    if (!profile || !job) {
+      res.status(404).json({ success: false, message: 'Candidate profile or job not found' });
+      return;
+    }
+
+    const eligibility = submissionService.validateEligibility(profile, job);
+    const availability = await submissionService.revalidateJobAvailability(job);
+    const domainRate = await submissionService.checkDomainRateLimit(
+      job.applicationUrl,
+      application._id.toString()
+    );
+
+    res.json({
+      success: true,
+      eligibility,
+      availability,
+      domainRate,
+      approvedSnapshotPresent: Boolean(snapshot?.consentGiven),
+      preview: {
+        coverLetter: application.coverLetter,
+        answers: application.answers,
+        tailoredResumeId: application.tailoredResumeId,
+        submissionMethod: application.submissionMethod,
+      },
+    });
+  }
+
+  public static async getExtensionAutofillProfile(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const [profile, memory, latestVersion] = await Promise.all([
+      CandidateProfile.findOne({ userId: req.userId }),
+      CareerMemory.findOne({ userId: req.userId }),
+      ResumeVersion.findOne({ userId: req.userId }).sort({ createdAt: -1 }),
+    ]);
+
+    if (!profile) {
+      res.status(404).json({ success: false, message: 'Candidate profile not found' });
+      return;
+    }
+
+    const nameParts = (profile.fullName || '').trim().split(/\s+/);
+    const firstName = nameParts[0] || '';
+    const lastName = nameParts.slice(1).join(' ') || '';
+
+    res.json({
+      success: true,
+      autofill: {
+        fullName: profile.fullName,
+        firstName,
+        lastName,
+        email: profile.email,
+        phone: profile.phone,
+        location: profile.currentLocation,
+        country: profile.country,
+        headline: profile.headline,
+        yearsOfExperience: profile.yearsOfExperience,
+        noticePeriodDays: memory?.noticePeriodDays ?? profile.preferences?.noticePeriodDays ?? 30,
+        workAuthorization: memory?.workAuthorization ?? profile.preferences?.workAuthorization ?? [],
+        skills: memory?.verifiedSkills?.length
+          ? memory.verifiedSkills
+          : (profile.skills || []).map((s) => s.name),
+        preferredResumeVersionId: latestVersion?._id,
+        defaultSummary: latestVersion?.tailoredSummary || profile.headline,
+      },
+    });
+  }
+
+  public static async syncExtensionSubmission(req: AuthenticatedRequest, res: Response): Promise<void> {
+    const schema = z.object({
+      applicationId: z.string().optional(),
+      jobUrl: z.string().url(),
+      jobTitle: z.string().optional(),
+      company: z.string().optional(),
+      atsProvider: z.enum(['greenhouse', 'lever', 'other']),
+      confirmationId: z.string().min(1),
+      submittedByUser: z.literal(true),
+      notes: z.string().optional(),
+    });
+
+    const payload = schema.parse(req.body);
+    let application = null;
+
+    if (payload.applicationId && mongoose.Types.ObjectId.isValid(payload.applicationId)) {
+      application = await Application.findOne({ _id: payload.applicationId, userId: req.userId });
+    } else {
+      const matchingJob = await Job.findOne({ applicationUrl: payload.jobUrl });
+      if (matchingJob) {
+        application = await Application.findOne({ userId: req.userId, jobId: matchingJob._id });
+      }
+    }
+
+    const submittedAt = new Date();
+    const receiptHash = hashString(
+      `${req.userId}:${payload.jobUrl}:${payload.confirmationId}:${submittedAt.toISOString()}`
+    );
+
+    if (application) {
+      application.status = 'applied';
+      application.submissionResult = {
+        success: true,
+        confirmationId: payload.confirmationId,
+        submittedAt,
+        details: payload.notes || `Synced from Chrome Extension (${payload.atsProvider})`,
+        verified: true,
+        uncertainOutcome: false,
+        evidenceType: 'manual_receipt',
+        receiptHash,
+      };
+      application.timeline.push({
+        status: 'applied',
+        changedAt: submittedAt,
+        notes: `User-controlled Chrome Extension submission synced (${payload.atsProvider}, Ref: ${payload.confirmationId})`,
+      });
+      await application.save();
+    }
+
+    await logAuditEvent(
+      req,
+      'EXTENSION_SUBMISSION_SYNCED',
+      'Application',
+      application?._id?.toString(),
+      {
+        atsProvider: payload.atsProvider,
+        jobUrl: payload.jobUrl,
+        confirmationId: payload.confirmationId,
+        receiptHash,
+      }
+    );
+
+    res.json({
+      success: true,
+      synced: true,
+      receiptHash,
+      application,
+    });
   }
 }

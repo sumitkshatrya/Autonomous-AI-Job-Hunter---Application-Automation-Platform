@@ -2,11 +2,12 @@ import { Router } from 'express';
 import { RecruiterController } from '../controllers/recruiter.controller';
 import { authenticateJwt } from '../middleware/auth';
 import { enforceTenantIsolation } from '../middleware/tenantIsolation';
+import { authRateLimiter } from '../middleware/rateLimiter';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const router = Router();
 
-router.post('/opt-out', asyncHandler(RecruiterController.optOutWebhook));
+router.post('/opt-out', authRateLimiter, asyncHandler(RecruiterController.optOutWebhook));
 
 router.use(authenticateJwt);
 router.use(enforceTenantIsolation);

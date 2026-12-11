@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { Briefcase } from 'lucide-react';
 import { useThemeStore } from '../src/store/useThemeStore';
@@ -11,6 +12,14 @@ import { LandingPage } from '../src/pages/LandingPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { RegisterPage } from '../src/pages/RegisterPage';
 import { BillingPage } from '../src/pages/BillingPage';
+import { DiscoverJobsPage } from '../src/pages/DiscoverJobsPage';
+import { ApplicationReviewModal } from '../src/components/ApplicationReviewModal';
+import { CareerTwinPanel } from '../src/components/CareerTwinPanel';
+import { ResumeStudioPanel } from '../src/components/ResumeStudioPanel';
+import { InterviewStudioPanel } from '../src/components/InterviewStudioPanel';
+import { CareerGrowthPage } from '../src/pages/CareerGrowthPage';
+import { AIAgentsPage } from '../src/pages/AIAgentsPage';
+import { Sidebar } from '../src/components/Sidebar';
 
 describe('Frontend Stores, Components & UI Screens', () => {
   beforeEach(() => {
@@ -70,6 +79,10 @@ describe('Frontend Stores, Components & UI Screens', () => {
       </MemoryRouter>
     );
     expect(landingHtml).toContain('AutoApply AI');
+    expect(landingHtml).toContain('Transparent India-First INR Pricing');
+    expect(landingHtml).toContain('End-to-End Architecture Walkthrough');
+    expect(landingHtml).toContain('Privacy, DPDP/GDPR Portability');
+    expect(landingHtml).toContain('Frequently Asked Questions');
 
     const loginHtml = renderToString(
       <MemoryRouter>
@@ -92,5 +105,95 @@ describe('Frontend Stores, Components & UI Screens', () => {
     );
     expect(billingHtml).toContain('Starter Candidate');
     expect(billingHtml).toContain('Pro Autonomous Hunter');
+  });
+
+  it('renders ApplicationReviewModal with explicit approval controls and disabled submit before consent', () => {
+    const modalHtml = renderToString(
+      <ApplicationReviewModal
+        application={{
+          _id: 'app-1',
+          submissionMethod: 'greenhouse_api',
+          coverLetter: 'Dear Stripe Hiring Team...',
+          answers: [{ question: 'Are you authorized?', answer: 'Yes' }],
+          tailoredResumeContent: '# Jane Doe\nVerified Resume',
+          tailoredResumeId: { atsScore: 88 },
+        }}
+        job={{
+          title: 'Full Stack Engineer',
+          company: 'Stripe',
+          applicationUrl: 'https://boards.greenhouse.io/stripe/jobs/1',
+        }}
+        onClose={() => {}}
+        onSubmitted={() => {}}
+      />
+    );
+    expect(modalHtml).toContain('Review &amp; Approve Application');
+    expect(modalHtml).toContain('Dear Stripe Hiring Team...');
+    expect(modalHtml).toContain('Are you authorized?');
+    expect(modalHtml).toContain('Approve &amp; Submit');
+    expect(modalHtml).toContain('disabled=""');
+  });
+
+  it('renders DiscoverJobsPage with India-first filters (India & Remote, Fresher & 0-1 YOE, Min CTC LPA)', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <DiscoverJobsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('India &amp; Remote');
+    expect(html).toContain('Fresher &amp; 0-1 YOE');
+    expect(html).toContain('Min CTC (Any)');
+    expect(html).toContain('6+ LPA');
+    expect(html).toContain('Verified ATS Only');
+  });
+
+  it('renders CareerTwinPanel and ResumeStudioPanel cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <CareerTwinPanel />
+          <ResumeStudioPanel />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('AI Career Twin &amp; Fact Verification');
+    expect(html).toContain('Resume Studio — ATS Analysis, Tailoring &amp; Export');
+    expect(html).toContain('Run ATS &amp; Missing Skill Check');
+  });
+
+  it('renders InterviewStudioPanel and CareerGrowthPage cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <InterviewStudioPanel />
+          <CareerGrowthPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('AI Interview Studio — Mock Rounds &amp; Scoring');
+    expect(html).toContain('Start Mock Session');
+    expect(html).toContain('Career Growth &amp; Skill Intelligence');
+    expect(html).toContain('Analyze Skill Gaps &amp; Build Roadmap');
+  });
+
+  it('renders Phase 7 Sidebar Career OS navigation and AIAgentsPage cleanly', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const html = renderToString(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <Sidebar isOpen />
+          <AIAgentsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(html).toContain('Career Twin');
+    expect(html).toContain('Career Growth');
+    expect(html).toContain('AI Career Agents');
+    expect(html).toContain('Autonomous AI Career Agents (11 Specialized Agents)');
   });
 });

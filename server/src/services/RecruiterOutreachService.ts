@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { RecruiterContact, IRecruiterContactDocument } from '../models/RecruiterContact';
 import { OutreachMessage, IOutreachMessageDocument } from '../models/OutreachMessage';
@@ -195,8 +196,8 @@ If you prefer not to receive future messages regarding open roles, reply 'Unsubs
     recruiterId: string,
     jobId?: string
   ): Promise<IOutreachMessageDocument> {
-    const recruiter = await RecruiterContact.findById(recruiterId);
-    if (!recruiter) throw new Error('Recruiter not found');
+    const recruiter = await RecruiterContact.findOne({ _id: recruiterId, userId });
+    if (!recruiter) throw new Error('Recruiter contact not found');
 
     if (recruiter.optOut) {
       throw new Error(`Recruiter ${recruiter.name} has opted out of communications.`);
@@ -303,11 +304,33 @@ If you prefer not to receive future messages regarding open roles, reply 'Unsubs
     return outreach;
   }
 
+  public generateOptOutToken(email: string, userId?: string): string {
+    return jwt.sign(
+      { email: email.toLowerCase().trim(), userId, purpose: 'recruiter_opt_out' },
+      config.jwtSecret,
+      { expiresIn: '90d' }
+    );
+  }
+
+  public verifyOptOutToken(token: string): { email: string; userId?: string } {
+    const decoded = jwt.verify(token, config.jwtSecret) as {
+      email: string;
+      userId?: string;
+      purpose?: string;
+    };
+    if (!decoded?.email || decoded.purpose !== 'recruiter_opt_out') {
+      throw new Error('Invalid opt-out token');
+    }
+    return { email: decoded.email.toLowerCase().trim(), userId: decoded.userId };
+  }
+
   /**
    * Handles opt-out / unsubscribe requests from recruiters
    */
-  public async handleOptOut(email: string): Promise<boolean> {
-    const contacts = await RecruiterContact.find({ email: email.toLowerCase().trim() });
+  public async handleOptOut(email: string, userId?: string): Promise<boolean> {
+    const filter: Record<string, any> = { email: email.toLowerCase().trim() };
+    if (userId) filter.userId = userId;
+    const contacts = await RecruiterContact.find(filter);
     for (const c of contacts) {
       c.optOut = true;
       c.optOutDate = new Date();

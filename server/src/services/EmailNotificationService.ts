@@ -6,6 +6,7 @@ import { decrypt } from '../utils/crypto';
 import { logger } from '../utils/logger';
 
 export interface IApplicationNotificationPayload {
+  userId?: string;
   recipientEmail: string;
   candidateName: string;
   jobTitle: string;
@@ -295,11 +296,12 @@ AutoApply AI Autopilot System
       }
     }
 
-    // Strategy 2: Check if connected EmailAccount in DB with SMTP config
+    // Strategy 2: Check strictly tenant-scoped EmailAccount in DB (never cross-tenant)
     try {
-      const emailAccount = await EmailAccount.findOne({
-        $or: [{ emailAddress: recipientEmail.toLowerCase() }, { isPrimary: true }, { isActive: true }],
-      });
+      const accountFilter = payload.userId
+        ? { userId: payload.userId, isActive: true, isVerified: true }
+        : { emailAddress: recipientEmail.toLowerCase(), isActive: true, isVerified: true };
+      const emailAccount = await EmailAccount.findOne(accountFilter).sort({ isPrimary: -1 });
 
       if (emailAccount && emailAccount.smtpConfig && emailAccount.smtpConfig.auth?.passEncrypted) {
         try {
@@ -382,12 +384,14 @@ AutoApply AI Autopilot System
    */
   public async sendTestNotification(
     toEmail: string,
-    candidateName = 'Candidate'
+    candidateName = 'Candidate',
+    userId?: string
   ): Promise<{ success: boolean; message: string; channel: string; error?: string }> {
     if (!toEmail) {
       return { success: false, message: 'Recipient email is required', channel: 'none', error: 'Recipient email is required' };
     }
     const result = await this.sendApplicationNotification({
+      userId,
       recipientEmail: toEmail,
       candidateName,
       jobTitle: 'Verification Test Notification',

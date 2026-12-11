@@ -24,6 +24,15 @@ export interface IJobDocument extends Document {
   salaryMin?: number;
   salaryMax?: number;
   salaryCurrency?: string;
+  salaryAnnualInrMin?: number;
+  salaryAnnualInrMax?: number;
+  salaryLpaMin?: number;
+  salaryLpaMax?: number;
+  minExperienceYears?: number;
+  maxExperienceYears?: number;
+  isFresherFriendly?: boolean;
+  employerVerified?: boolean;
+  companyId?: Schema.Types.ObjectId;
   description: string;
   requirements: string[];
   skillsRequired: string[];
@@ -85,6 +94,15 @@ const JobSchema = new Schema<IJobDocument>(
     salaryMin: { type: Number },
     salaryMax: { type: Number },
     salaryCurrency: { type: String },
+    salaryAnnualInrMin: { type: Number, index: true },
+    salaryAnnualInrMax: { type: Number, index: true },
+    salaryLpaMin: { type: Number },
+    salaryLpaMax: { type: Number },
+    minExperienceYears: { type: Number, index: true },
+    maxExperienceYears: { type: Number },
+    isFresherFriendly: { type: Boolean, default: false, index: true },
+    employerVerified: { type: Boolean, default: false, index: true },
+    companyId: { type: Schema.Types.ObjectId, ref: 'Company', index: true },
     description: { type: String, required: true },
     requirements: [{ type: String }],
     skillsRequired: [{ type: String, index: true }],
@@ -135,6 +153,9 @@ JobSchema.index({ source: 1, sourceId: 1 }, { unique: true });
 JobSchema.index({ isExpired: 1, discoveredAt: -1 });
 JobSchema.index({ isExpired: 1, source: 1, discoveredAt: -1 });
 JobSchema.index({ isExpired: 1, listingStatus: 1, discoveredAt: -1 });
+JobSchema.index({ isExpired: 1, country: 1, workplaceType: 1, experienceLevel: 1 });
+JobSchema.index({ isExpired: 1, isFresherFriendly: 1, discoveredAt: -1 });
+JobSchema.index({ isExpired: 1, salaryAnnualInrMax: -1 });
 JobSchema.index({ company: 'text', title: 'text', skillsRequired: 'text' });
 
 export const Job =

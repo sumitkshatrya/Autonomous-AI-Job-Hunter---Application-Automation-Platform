@@ -17,6 +17,7 @@ import {
   User,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { CareerTwinPanel } from '../components/CareerTwinPanel';
 
 export const ProfilePage: React.FC = () => {
   const [profile, setProfile] = useState<any>({
@@ -1064,6 +1065,8 @@ export const ProfilePage: React.FC = () => {
           <span>{saving ? 'Saving...' : 'Save & Lock Facts'}</span>
         </button>
       </div>
+
+      <CareerTwinPanel />
     </div>
   );
 };

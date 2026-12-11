@@ -51,62 +51,83 @@ export class JobMatchingService {
     const threshold = settings?.autoApplyThreshold || DEFAULT_MATCH_THRESHOLD;
 
     // 1. Mandatory Eligibility Check (Domain, Seniority, Workplace, Location, Employment Type, Salary)
-    const { isEligible, eligibilityReason, rejectionReasons } = this.checkEligibility(profile, job);
+    const {
+      isEligible,
+      eligibilityReason,
+      rejectionReasons,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
+    } = this.checkEligibility(profile, job, settings);
 
     // 2. Comprehensive Skills & Project Tech Match (35%)
-    const profileSkillNames = (profile.skills || []).map((s) => s.name.toLowerCase());
+    const profileSkillNames = (profile.skills || []).map((s) => s.name).filter(Boolean);
     const projectTechNames = (profile.projects || []).flatMap((p) =>
-      (p.technologiesUsed || []).map((t) => t.toLowerCase())
+      (p.technologiesUsed || []).filter(Boolean)
     );
     const workTechNames = (profile.workHistory || []).flatMap((w) =>
-      (w.technologiesUsed || []).map((t) => t.toLowerCase())
+      (w.technologiesUsed || []).filter(Boolean)
     );
-    const candidateSkills = Array.from(new Set([...profileSkillNames, ...projectTechNames, ...workTechNames]));
+    const candidateSkillsRaw = Array.from(
+      new Set([...profileSkillNames, ...projectTechNames, ...workTechNames].map((s) => s.trim()))
+    );
+    const candidateSkillNormMap = new Map<string, string>();
+    for (const s of candidateSkillsRaw) {
+      const norm = this.normalizeSkill(s);
+      if (norm && !candidateSkillNormMap.has(norm)) {
+        candidateSkillNormMap.set(norm, s);
+      }
+    }
 
-    const fullJobText = `${job.title} ${job.description || ''} ${(job.skillsRequired || []).join(' ')} ${(job.requirements || []).join(' ')}`.toLowerCase();
-    const jobSpecifiedSkills = (job.skillsRequired || []).map((s) => s.toLowerCase());
+    const fullJobText = `${job.title} ${job.description || ''} ${(job.skillsRequired || []).join(' ')} ${(job.requirements || []).join(' ')}`;
+    const jobSpecifiedSkills = Array.from(
+      new Set((job.skillsRequired || []).map((s) => s.trim()).filter(Boolean))
+    );
+    const effectiveJobSkills =
+      jobSpecifiedSkills.length > 0
+        ? jobSpecifiedSkills
+        : this.extractSkillsFromText(fullJobText);
 
     const matchedSkillsRaw: string[] = [];
     const missingSkillsRaw: string[] = [];
+    const seenMatchedNorm = new Set<string>();
+    const seenMissingNorm = new Set<string>();
 
-    for (const skill of candidateSkills) {
-      const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const isPresent =
-        skill.length <= 3
-          ? new RegExp(`\\b${escaped}\\b`, 'i').test(fullJobText)
-          : fullJobText.includes(skill);
-      if (isPresent && !matchedSkillsRaw.includes(skill)) {
-        matchedSkillsRaw.push(skill);
+    for (const reqSkill of effectiveJobSkills) {
+      const reqNorm = this.normalizeSkill(reqSkill);
+      if (!reqNorm) continue;
+
+      const matched =
+        candidateSkillNormMap.has(reqNorm) ||
+        this.isSkillMentionedInText(reqSkill, candidateSkillsRaw.join(' '));
+
+      if (matched) {
+        if (!seenMatchedNorm.has(reqNorm)) {
+          seenMatchedNorm.add(reqNorm);
+          matchedSkillsRaw.push(reqSkill);
+        }
+      } else if (!seenMissingNorm.has(reqNorm)) {
+        seenMissingNorm.add(reqNorm);
+        missingSkillsRaw.push(reqSkill);
       }
     }
 
-    for (const reqSkill of jobSpecifiedSkills) {
-      const isMatched = candidateSkills.some(
-        (cand) => cand === reqSkill || cand.includes(reqSkill) || reqSkill.includes(cand)
-      );
-      if (isMatched) {
-        if (!matchedSkillsRaw.includes(reqSkill)) matchedSkillsRaw.push(reqSkill);
-      } else {
-        if (!missingSkillsRaw.includes(reqSkill)) missingSkillsRaw.push(reqSkill);
+    // Also include candidate skills that explicitly appear in the job text when no structured skills were listed
+    if (jobSpecifiedSkills.length === 0) {
+      for (const candSkill of candidateSkillsRaw) {
+        const candNorm = this.normalizeSkill(candSkill);
+        if (candNorm && !seenMatchedNorm.has(candNorm) && this.isSkillMentionedInText(candSkill, fullJobText)) {
+          seenMatchedNorm.add(candNorm);
+          matchedSkillsRaw.push(candSkill);
+        }
       }
     }
 
-    let skillMatchRatio = 0.2;
-    if (jobSpecifiedSkills.length > 0) {
-      const covered = jobSpecifiedSkills.length - missingSkillsRaw.length;
-      skillMatchRatio = Math.max(0.1, Math.min(1, covered / jobSpecifiedSkills.length));
-      if (matchedSkillsRaw.length >= 4 && skillMatchRatio < 0.85) {
-        skillMatchRatio = Math.max(skillMatchRatio, 0.85);
-      }
-    } else if (matchedSkillsRaw.length >= 4) {
-      skillMatchRatio = 1.0;
-    } else if (matchedSkillsRaw.length === 3) {
-      skillMatchRatio = 0.85;
-    } else if (matchedSkillsRaw.length === 2) {
-      skillMatchRatio = 0.7;
-    } else if (matchedSkillsRaw.length === 1) {
-      skillMatchRatio = 0.5;
-    }
+    const totalEvaluatedSkills = matchedSkillsRaw.length + missingSkillsRaw.length;
+    const skillMatchRatio =
+      totalEvaluatedSkills > 0
+        ? Math.max(0, Math.min(1, matchedSkillsRaw.length / totalEvaluatedSkills))
+        : 0;
     const skillsScore = Math.round(skillMatchRatio * weights.skills);
 
     // 3. Experience Match (25%)
@@ -189,6 +210,18 @@ export class JobMatchingService {
     if ((profile.education || []).length > 0) {
       reasonsForMatching.push(`Verified education credentials (${profile.education[0].degree}) on file.`);
     }
+    if (employmentTypeCompatible) {
+      reasonsForMatching.push(`Employment type (${job.employmentType || 'full_time'}) matches candidate preference.`);
+    }
+    if (salaryCompatible && (job.salaryAnnualInrMax || job.salaryMax)) {
+      const salLabel = job.salaryLpaMax
+        ? `INR ${job.salaryLpaMin || job.salaryLpaMax}-${job.salaryLpaMax} LPA`
+        : `${job.salaryCurrency || 'USD'} ${(job.salaryMax || job.salaryMin || 0).toLocaleString()}`;
+      reasonsForMatching.push(`Disclosed compensation (${salLabel}) satisfies salary expectation.`);
+    }
+    if (job.employerVerified) {
+      reasonsForMatching.push(`Verified official employer ATS board (${job.source}).`);
+    }
 
     const reasonsForRejection: string[] = [...rejectionReasons];
     if (missingSkillsRaw.length > 0) {
@@ -205,6 +238,9 @@ export class JobMatchingService {
       locationScore,
       seniorityScore,
       keywordsScore,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
     };
 
     const reasoning = this.generateReasoning({
@@ -266,10 +302,21 @@ export class JobMatchingService {
 
   private checkEligibility(
     profile: ICandidateProfileDocument,
-    job: IJobDocument
-  ): { isEligible: boolean; eligibilityReason?: string; rejectionReasons: string[] } {
+    job: IJobDocument,
+    settings?: IAutomationSettingsDocument | null
+  ): {
+    isEligible: boolean;
+    eligibilityReason?: string;
+    rejectionReasons: string[];
+    workModeCompatible: boolean;
+    employmentTypeCompatible: boolean;
+    salaryCompatible: boolean;
+  } {
     const jTitle = job.title.toLowerCase();
     const rejectionReasons: string[] = [];
+    let workModeCompatible = true;
+    let employmentTypeCompatible = true;
+    let salaryCompatible = true;
 
     const candidateIsTech =
       (profile.preferences?.desiredJobTitles || []).some((t: string) =>
@@ -283,7 +330,14 @@ export class JobMatchingService {
         );
       if (!isTechJob) {
         const reason = `Role '${job.title}' is outside candidate target software engineering domain`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
 
       const isNonSoftwareDiscipline =
@@ -292,7 +346,14 @@ export class JobMatchingService {
         );
       if (isNonSoftwareDiscipline) {
         const reason = `Role '${job.title}' is a physical/mechanical engineering discipline, outside candidate software engineering scope`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
 
       const isSalesOrBusiness =
@@ -301,7 +362,14 @@ export class JobMatchingService {
         );
       if (isSalesOrBusiness) {
         const reason = `Role '${job.title}' is a sales/pre-sales role outside candidate development scope`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
     }
 
@@ -311,7 +379,14 @@ export class JobMatchingService {
         ['lead', 'executive'].includes(job.experienceLevel);
       if (isSeniorExecutive) {
         const reason = `Candidate experience (${profile.yearsOfExperience} YOE) is not aligned with Staff/Lead/Principal level role '${job.title}'`;
-        return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
       }
     }
 
@@ -319,8 +394,35 @@ export class JobMatchingService {
       job.workplaceType === 'onsite' &&
       profile.preferences?.workplaceType === 'remote'
     ) {
+      workModeCompatible = false;
       const reason = 'Job is strictly On-Site while candidate preference is 100% Remote';
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [reason] };
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
+    }
+
+    if (
+      settings?.allowedWorkplaceTypes?.length &&
+      !settings.allowedWorkplaceTypes.includes('any') &&
+      job.workplaceType &&
+      job.workplaceType !== 'any' &&
+      !settings.allowedWorkplaceTypes.includes(job.workplaceType)
+    ) {
+      workModeCompatible = false;
+      const reason = `Work mode (${job.workplaceType}) is outside allowed settings (${settings.allowedWorkplaceTypes.join(', ')})`;
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
     }
 
     // Employment type check if specified
@@ -330,34 +432,62 @@ export class JobMatchingService {
       profile.preferences.employmentTypes.length > 0 &&
       !profile.preferences.employmentTypes.includes(job.employmentType)
     ) {
+      employmentTypeCompatible = false;
       rejectionReasons.push(
         `Employment type (${job.employmentType}) differs from preferred (${profile.preferences.employmentTypes.join(', ')})`
       );
     }
 
-    // Salary expectation check when both job maxSalary and candidate minSalary are available in same currency
-    if (
-      job.salaryMax &&
-      profile.preferences?.minSalary &&
-      (!job.salaryCurrency || job.salaryCurrency === profile.preferences.currency) &&
-      job.salaryMax < profile.preferences.minSalary
-    ) {
-      const reason = `Listed max salary (${job.salaryCurrency || 'USD'} ${job.salaryMax}) is below candidate minimum (${profile.preferences.minSalary})`;
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [...rejectionReasons, reason] };
+    // Salary expectation check with INR annual / LPA normalization
+    if (profile.preferences?.minSalary && profile.preferences.minSalary > 0) {
+      const candCurrency = (profile.preferences.currency || 'USD').toUpperCase();
+      const fxToInr: Record<string, number> = { INR: 1, USD: 84, EUR: 91, GBP: 106, CAD: 61, AUD: 55, SGD: 63 };
+      const candMinInr = Math.round(profile.preferences.minSalary * (fxToInr[candCurrency] || 84));
+      const jobMaxInr =
+        job.salaryAnnualInrMax ||
+        (job.salaryMax ? Math.round(job.salaryMax * (fxToInr[(job.salaryCurrency || 'USD').toUpperCase()] || 84)) : undefined);
+
+      if (jobMaxInr && jobMaxInr < candMinInr) {
+        salaryCompatible = false;
+        const reason = `Listed max salary (~INR ${(jobMaxInr / 100000).toFixed(1)} LPA) is below candidate minimum (~INR ${(candMinInr / 100000).toFixed(1)} LPA)`;
+        return {
+          isEligible: false,
+          eligibilityReason: reason,
+          rejectionReasons: [...rejectionReasons, reason],
+          workModeCompatible,
+          employmentTypeCompatible,
+          salaryCompatible,
+        };
+      }
     }
 
     if (
       job.country &&
       job.country !== 'Worldwide' &&
       profile.country !== job.country &&
-      !(profile.preferences?.desiredCountries || []).includes(job.country) &&
+      !(profile.preferences?.desiredCountries || []).some(
+        (c) => c.toLowerCase().includes((job.country || '').toLowerCase())
+      ) &&
       job.workplaceType !== 'remote'
     ) {
       const reason = `Work location in ${job.country} is outside candidate authorized countries`;
-      return { isEligible: false, eligibilityReason: reason, rejectionReasons: [...rejectionReasons, reason] };
+      return {
+        isEligible: false,
+        eligibilityReason: reason,
+        rejectionReasons: [...rejectionReasons, reason],
+        workModeCompatible,
+        employmentTypeCompatible,
+        salaryCompatible,
+      };
     }
 
-    return { isEligible: true, rejectionReasons };
+    return {
+      isEligible: true,
+      rejectionReasons,
+      workModeCompatible,
+      employmentTypeCompatible,
+      salaryCompatible,
+    };
   }
 
   private calculateExperienceScore(
@@ -389,7 +519,10 @@ export class JobMatchingService {
     if (candidateYears >= targetYears) {
       return maxWeight;
     }
-    const ratio = Math.max(0.1, candidateYears / Math.max(1, targetYears));
+    if (candidateYears <= 0) {
+      return 0;
+    }
+    const ratio = Math.max(0, Math.min(1, candidateYears / Math.max(1, targetYears)));
     return Math.round(ratio * maxWeight);
   }
 
@@ -444,13 +577,70 @@ export class JobMatchingService {
     maxWeight: number
   ): number {
     if (job.workplaceType === 'remote') return maxWeight;
+    const jobLoc = (job.location || '').trim().toLowerCase();
+    const jobCountry = (job.country || '').trim().toLowerCase();
+    const candLoc = (profile.currentLocation || '').trim().toLowerCase();
+    const candCountry = (profile.country || '').trim().toLowerCase();
+
     if (
-      job.location.toLowerCase().includes(profile.currentLocation.toLowerCase()) ||
-      job.country.toLowerCase() === profile.country.toLowerCase()
+      (candLoc && jobLoc && (jobLoc.includes(candLoc) || candLoc.includes(jobLoc))) ||
+      (candCountry && jobCountry && jobCountry === candCountry) ||
+      (profile.preferences?.desiredCountries || []).some(
+        (c) => c && jobCountry && c.trim().toLowerCase() === jobCountry
+      )
     ) {
       return maxWeight;
     }
-    return Math.round(maxWeight * 0.5);
+    return Math.round(maxWeight * 0.4);
+  }
+
+  private normalizeSkill(skill: string): string {
+    const cleaned = (skill || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const aliasMap: Record<string, string> = {
+      'react.js': 'react',
+      reactjs: 'react',
+      'node.js': 'node',
+      nodejs: 'node',
+      'express.js': 'express',
+      expressjs: 'express',
+      'next.js': 'nextjs',
+      'vue.js': 'vue',
+      vuejs: 'vue',
+      js: 'javascript',
+      ts: 'typescript',
+      'rest api': 'rest apis',
+      restful: 'rest apis',
+      postgres: 'postgresql',
+      mongo: 'mongodb',
+      k8s: 'kubernetes',
+      'c#': 'csharp',
+      'c++': 'cpp',
+      golang: 'go',
+    };
+    return aliasMap[cleaned] || cleaned;
+  }
+
+  private isSkillMentionedInText(skill: string, text: string): boolean {
+    const normSkill = this.normalizeSkill(skill);
+    if (!normSkill || !text) return false;
+    const rawLower = skill.trim().toLowerCase();
+    const escapedRaw = rawLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedNorm = normSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(
+      `(?:^|[^a-z0-9_+#.])(?:${escapedRaw}|${escapedNorm})(?:$|[^a-z0-9_+#.])`,
+      'i'
+    );
+    return pattern.test(text);
+  }
+
+  private extractSkillsFromText(text: string): string[] {
+    const dictionary = [
+      'TypeScript', 'JavaScript', 'React', 'Next.js', 'Node.js', 'Express', 'MongoDB',
+      'PostgreSQL', 'MySQL', 'Redis', 'Docker', 'Kubernetes', 'AWS', 'GCP', 'Azure',
+      'Python', 'Java', 'Go', 'C++', 'C#', 'GraphQL', 'REST APIs', 'Tailwind CSS',
+      'HTML', 'CSS', 'Git', 'CI/CD', 'Microservices', 'Playwright', 'Linux',
+    ];
+    return dictionary.filter((skill) => this.isSkillMentionedInText(skill, text));
   }
 
   private calculateSeniorityScore(
@@ -471,10 +661,10 @@ export class JobMatchingService {
     job: IJobDocument,
     maxWeight: number
   ): number {
-    const desc = job.description.toLowerCase();
+    const desc = `${job.title || ''} ${job.description || ''}`;
     let hitCount = 0;
-    for (const skill of profile.skills) {
-      if (desc.includes(skill.name.toLowerCase())) {
+    for (const skill of profile.skills || []) {
+      if (this.isSkillMentionedInText(skill.name, desc)) {
         hitCount++;
       }
     }

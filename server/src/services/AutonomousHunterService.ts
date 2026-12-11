@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { JobDiscoveryService } from './JobDiscoveryService';
 import { JobMatchingService } from './JobMatchingService';
 import { ApplicationGenerationService } from './ApplicationGenerationService';
@@ -6,17 +7,16 @@ import { EmailMonitoringService } from './EmailMonitoringService';
 import { CandidateProfile } from '../models/CandidateProfile';
 import { AutomationSettings, IAutomationSettingsDocument } from '../models/AutomationSettings';
 import { Job } from '../models/Job';
-import { JobMatch } from '../models/JobMatch';
 import { Application } from '../models/Application';
 import { Notification } from '../models/Notification';
 import { EmailAccount } from '../models/EmailAccount';
 import { WhatsAppAccount } from '../models/WhatsAppAccount';
-import { BackgroundTask } from '../models/BackgroundTask';
+import { SchedulerState } from '../models/SchedulerState';
 import { EmailNotificationService } from './EmailNotificationService';
 import { WhatsAppBusinessService } from './WhatsAppBusinessService';
 import { QueueService } from './QueueService';
 import { logger } from '../utils/logger';
-import { SubmissionMethod } from '@autoapply/shared';
+import { QUEUE_NAMES, SubmissionMethod } from '@autoapply/shared';
 
 export interface AutopilotStats {
   isRunning: boolean;
@@ -30,6 +30,8 @@ export interface AutopilotStats {
 
 export class AutonomousHunterService {
   private static instance: AutonomousHunterService;
+  private readonly instanceId = `hunter-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  private readonly schedulerKey = 'autonomous_hunter';
   private discoveryService: JobDiscoveryService;
   private matchingService: JobMatchingService;
   private generationService: ApplicationGenerationService;
@@ -79,9 +81,35 @@ export class AutonomousHunterService {
 
     this.isRunning = true;
     this.stats.isRunning = true;
-    logger.info(`[AUTOPILOT] Starting 24/7 Autonomous Job Hunter scheduler (Interval: ${this.intervalMs / 1000}s)`);
+    this.stats.nextRunAt = new Date(Date.now() + this.intervalMs);
+    logger.info(`[AUTOPILOT] Registering durable distributed scheduler (Interval: ${this.intervalMs / 1000}s)`);
 
-    // Schedule recurring autonomous cycle (delay initial run slightly so startup stays snappy)
+    // Persist durable scheduler state and register queue job
+    if (mongoose.connection.readyState === 1) {
+      SchedulerState.findOneAndUpdate(
+        { schedulerKey: this.schedulerKey },
+        {
+          $set: {
+            isRunning: true,
+            intervalMs: this.intervalMs,
+            nextRunAt: this.stats.nextRunAt,
+          },
+        },
+        { upsert: true }
+      ).catch((err) => logger.debug(`SchedulerState persist notice: ${err.message}`));
+
+      QueueService.getInstance()
+        .scheduleRecurringJob(
+          QUEUE_NAMES.JOB_DISCOVERY,
+          'autonomous-autopilot-cycle',
+          { autopilotCycle: true },
+          this.intervalMs,
+          'autopilot:global-cycle'
+        )
+        .catch((err) => logger.debug(`Queue schedule notice: ${err.message}`));
+    }
+
+    // Distributed lease-guarded fallback tick for monolithic single-process hosts (e.g. Render free tier without separate worker)
     setTimeout(() => {
       if (this.isRunning) {
         this.executeAutonomousCycle().catch((err) => {
@@ -95,8 +123,6 @@ export class AutonomousHunterService {
         logger.error(`Autopilot background execution error: ${err.message}`);
       });
     }, this.intervalMs);
-
-    this.stats.nextRunAt = new Date(Date.now() + this.intervalMs);
   }
 
   public stopAutopilotLoop(): void {
@@ -108,11 +134,98 @@ export class AutonomousHunterService {
     this.stats.isRunning = false;
     this.stats.nextRunAt = null;
     this.stats.currentTask = null;
+
+    if (mongoose.connection.readyState === 1) {
+      SchedulerState.findOneAndUpdate(
+        { schedulerKey: this.schedulerKey },
+        {
+          $set: {
+            isRunning: false,
+            nextRunAt: null,
+            currentTask: null,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          },
+        }
+      ).catch(() => {});
+
+      QueueService.getInstance()
+        .removeRecurringJob(QUEUE_NAMES.JOB_DISCOVERY, 'autopilot:global-cycle')
+        .catch(() => {});
+    }
+
     logger.info('[AUTOPILOT] Autonomous Job Hunter scheduler paused.');
   }
 
   public getStatus(): AutopilotStats {
     return { ...this.stats };
+  }
+
+  public async getDurableStatus(): Promise<AutopilotStats> {
+    if (mongoose.connection.readyState !== 1) {
+      return this.getStatus();
+    }
+    const state = await SchedulerState.findOne({ schedulerKey: this.schedulerKey }).lean();
+    if (!state) return this.getStatus();
+    return {
+      isRunning: state.isRunning || this.isRunning,
+      lastRunAt: state.lastRunAt || this.stats.lastRunAt,
+      nextRunAt: state.nextRunAt || this.stats.nextRunAt,
+      currentTask: state.currentTask ?? this.stats.currentTask,
+      totalCyclesExecuted: Math.max(state.totalCyclesExecuted || 0, this.stats.totalCyclesExecuted),
+      totalAutonomousApplicationsSubmitted: Math.max(
+        state.totalAutonomousApplicationsSubmitted || 0,
+        this.stats.totalAutonomousApplicationsSubmitted
+      ),
+      lastError: state.lastError ?? this.stats.lastError,
+    };
+  }
+
+  private async acquireGlobalLease(): Promise<boolean> {
+    if (mongoose.connection.readyState !== 1) return true;
+    const now = new Date();
+    const leaseDurationMs = Math.max(this.intervalMs - 15000, 2 * 60 * 1000);
+    const leaseExpiresAt = new Date(Date.now() + leaseDurationMs);
+
+    const acquired = await SchedulerState.findOneAndUpdate(
+      {
+        schedulerKey: this.schedulerKey,
+        $or: [
+          { leaseExpiresAt: null },
+          { leaseExpiresAt: { $exists: false } },
+          { leaseExpiresAt: { $lt: now } },
+          { leaseOwner: this.instanceId },
+        ],
+      },
+      {
+        $set: {
+          leaseOwner: this.instanceId,
+          leaseExpiresAt,
+          lastRunAt: now,
+          currentTask: 'Acquiring distributed autopilot cycle',
+        },
+        $inc: { totalCyclesExecuted: 1 },
+      },
+      { upsert: true, new: true }
+    ).catch(() => null);
+
+    return Boolean(acquired && acquired.leaseOwner === this.instanceId);
+  }
+
+  private async releaseGlobalLease(error?: string | null): Promise<void> {
+    if (mongoose.connection.readyState !== 1) return;
+    await SchedulerState.findOneAndUpdate(
+      { schedulerKey: this.schedulerKey, leaseOwner: this.instanceId },
+      {
+        $set: {
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          currentTask: null,
+          nextRunAt: this.isRunning ? new Date(Date.now() + this.intervalMs) : null,
+          lastError: error || null,
+        },
+      }
+    ).catch(() => {});
   }
 
   private isWithinWorkingHours(settings: IAutomationSettingsDocument): boolean {
@@ -149,8 +262,16 @@ export class AutonomousHunterService {
     manualHandoffs: number;
   }> {
     if (this.isCycleInProgress && !targetUserId) {
-      logger.info('[AUTOPILOT] Cycle already in progress, skipping overlapping execution.');
+      logger.info('[AUTOPILOT] Cycle already in progress locally, skipping overlapping execution.');
       return { discovered: 0, verified: 0, evaluated: 0, matched: 0, applied: 0, manualHandoffs: 0 };
+    }
+
+    if (!targetUserId) {
+      const leaseAcquired = await this.acquireGlobalLease();
+      if (!leaseAcquired) {
+        logger.info('[AUTOPILOT] Another worker/instance holds the distributed autopilot lease; skipping.');
+        return { discovered: 0, verified: 0, evaluated: 0, matched: 0, applied: 0, manualHandoffs: 0 };
+      }
     }
 
     this.isCycleInProgress = true;
@@ -288,7 +409,8 @@ export class AutonomousHunterService {
                 const app = await this.generationService.generateApplicationPackage(
                   profile,
                   job,
-                  submissionMethod
+                  submissionMethod,
+                  { approved: true }
                 );
                 app.notes = 'autopilot';
                 await app.save();
@@ -299,6 +421,12 @@ export class AutonomousHunterService {
                 if (submittedApp.status === 'applied') {
                   appliedCount++;
                   this.stats.totalAutonomousApplicationsSubmitted += 1;
+                  if (mongoose.connection.readyState === 1) {
+                    SchedulerState.updateOne(
+                      { schedulerKey: this.schedulerKey },
+                      { $inc: { totalAutonomousApplicationsSubmitted: 1 } }
+                    ).catch(() => {});
+                  }
                   candidateRemainingAllowance--;
 
                   const confirmation = submittedApp.submissionResult?.confirmationId || 'VERIFIED';
@@ -318,11 +446,12 @@ export class AutonomousHunterService {
                     },
                   });
 
-                  // Send email alert only if enabled and email configured
+                  // Send email alert only if enabled and email configured (strictly tenant-scoped)
                   const recipientEmail = settings.notificationEmail || profile.email;
                   if (settings.sendEmailAlerts && recipientEmail) {
                     await EmailNotificationService.getInstance()
                       .sendApplicationNotification({
+                        userId: profile.userId.toString(),
                         recipientEmail,
                         candidateName: profile.fullName,
                         jobTitle: job.title,
@@ -385,7 +514,8 @@ export class AutonomousHunterService {
                 await this.generationService.generateApplicationPackage(
                   profile,
                   job,
-                  'playwright_browser'
+                  'playwright_browser',
+                  { approved: false }
                 );
               }
             }
@@ -405,6 +535,9 @@ export class AutonomousHunterService {
       this.isCycleInProgress = false;
       this.stats.currentTask = null;
       this.stats.nextRunAt = this.isRunning ? new Date(Date.now() + this.intervalMs) : null;
+      if (!targetUserId) {
+        await this.releaseGlobalLease(this.stats.lastError);
+      }
     }
 
     logger.info(

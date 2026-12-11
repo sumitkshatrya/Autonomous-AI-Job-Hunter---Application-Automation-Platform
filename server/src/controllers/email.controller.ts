@@ -158,7 +158,8 @@ export class EmailController {
 
     const result = await EmailNotificationService.getInstance().sendTestNotification(
       targetEmail,
-      profile?.fullName || req.user?.fullName || 'Candidate'
+      profile?.fullName || req.user?.fullName || 'Candidate',
+      req.userId
     );
 
     res.status(result.success ? 200 : 400).json({

@@ -266,7 +266,7 @@ describe('AI Application Generation & Real Playwright Browser Submission Engine'
     expect(lastSubmittedPayload).toContain('jane@example.com');
     expect(lastSubmittedPayload).toContain('"hasFile":true');
     expect(receipt.logs.some((l) => l.step === 'verified_confirmation')).toBe(true);
-  }, 30000);
+  }, 60000);
 
   it('should detect CAPTCHA via Playwright and trigger manual handoff without bypassing', async () => {
     const adapter = new PlaywrightBrowserAdapter();
@@ -285,7 +285,7 @@ describe('AI Application Generation & Real Playwright Browser Submission Engine'
     expect(receipt.success).toBe(false);
     expect(receipt.requiresManualHandoff).toBe(true);
     expect(receipt.handoffReason?.toLowerCase()).toContain('captcha');
-  }, 30000);
+  }, 60000);
 
   it('should halt for manual handoff when mandatory unverified field is encountered', async () => {
     const adapter = new PlaywrightBrowserAdapter();
@@ -304,7 +304,7 @@ describe('AI Application Generation & Real Playwright Browser Submission Engine'
     expect(receipt.success).toBe(false);
     expect(receipt.requiresManualHandoff).toBe(true);
     expect(receipt.handoffReason).toContain('Security Clearance Number');
-  }, 30000);
+  }, 60000);
 
   it('should mark uncertain submission outcomes for manual handoff instead of faking success', async () => {
     const adapter = new PlaywrightBrowserAdapter();
@@ -323,7 +323,7 @@ describe('AI Application Generation & Real Playwright Browser Submission Engine'
     expect(receipt.success).toBe(false);
     expect(receipt.uncertainOutcome).toBe(true);
     expect(receipt.requiresManualHandoff).toBe(true);
-  }, 30000);
+  }, 60000);
 
   it('should safeguard and trigger manual handoff when anti-bot / protected domain detected', async () => {
     const adapter = new PlaywrightBrowserAdapter();

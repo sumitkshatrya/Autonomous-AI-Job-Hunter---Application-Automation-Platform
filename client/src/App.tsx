@@ -15,6 +15,8 @@ import { RecruiterOutreachPage } from './pages/RecruiterOutreachPage';
 import { EmailCenterPage } from './pages/EmailCenterPage';
 import { WhatsAppCenterPage } from './pages/WhatsAppCenterPage';
 import { InterviewTrackerPage } from './pages/InterviewTrackerPage';
+import { CareerGrowthPage } from './pages/CareerGrowthPage';
+import { AIAgentsPage } from './pages/AIAgentsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AutomationSettingsPage } from './pages/AutomationSettingsPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
@@ -58,6 +60,10 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         return { title: 'WhatsApp Center', subtitle: 'Verified Meta WhatsApp Business Cloud API alerts' };
       case '/interviews':
         return { title: 'Interview Tracker', subtitle: 'Extracted interview schedules, meeting links, and stages' };
+      case '/career-growth':
+        return { title: 'Career Growth & Skill Intelligence', subtitle: 'Market skill gaps, 30/60/90-day roadmaps, and portfolio projects' };
+      case '/agents':
+        return { title: 'AI Career Agents', subtitle: '11 governed autonomous agents with audit logs and approval gates' };
       case '/analytics':
         return { title: 'Analytics & Career Intelligence', subtitle: 'Source performance, conversion rates, and AI insights' };
       case '/settings':
@@ -132,6 +138,21 @@ const RootEntry: React.FC = () => {
   );
 };
 
+const OnboardingGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated, isLoading } = useAuthStore();
+  if (isLoading) {
+    return (
+      <div className="min-h-screen app-shell bg-[#090b10] flex items-center justify-center text-slate-500 text-xs">
+        Initializing workspace...
+      </div>
+    );
+  }
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
+};
+
 export const App: React.FC = () => {
   const { checkAuth } = useAuthStore();
 
@@ -148,11 +169,9 @@ export const App: React.FC = () => {
         <Route
           path="/onboarding"
           element={
-            useAuthStore.getState().isAuthenticated || localStorage.getItem('autoapply_token') ? (
+            <OnboardingGuard>
               <OnboardingWizardPage />
-            ) : (
-              <Navigate to="/login" replace />
-            )
+            </OnboardingGuard>
           }
         />
 
@@ -167,6 +186,8 @@ export const App: React.FC = () => {
         <Route path="/email" element={<ProtectedRoute><EmailCenterPage /></ProtectedRoute>} />
         <Route path="/whatsapp" element={<ProtectedRoute><WhatsAppCenterPage /></ProtectedRoute>} />
         <Route path="/interviews" element={<ProtectedRoute><InterviewTrackerPage /></ProtectedRoute>} />
+        <Route path="/career-growth" element={<ProtectedRoute><CareerGrowthPage /></ProtectedRoute>} />
+        <Route path="/agents" element={<ProtectedRoute><AIAgentsPage /></ProtectedRoute>} />
         <Route path="/analytics" element={<ProtectedRoute><AnalyticsPage /></ProtectedRoute>} />
         <Route path="/settings" element={<ProtectedRoute><AutomationSettingsPage /></ProtectedRoute>} />
         <Route path="/integrations" element={<ProtectedRoute><IntegrationsPage /></ProtectedRoute>} />
